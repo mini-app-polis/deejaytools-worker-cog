@@ -1,0 +1,98 @@
+[project]
+name = "deejaytools-worker-cog"
+dynamic = ["version"]
+description = "api-deejaytools' heavy jobs, run on Lambda: the Drive trash jobs and the deleted-event folder sweep, claimed and reported through the API's /v1/worker routes."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.14"
+dependencies = [
+    "miniapppolis-common-utils[google]>=9.19.0,<10",
+    # api-deejaytools' /v1/worker routes.
+    "httpx>=0.27,<1.0",
+    # The queue messages and the API's answers are pydantic models.
+    "pydantic>=2.6,<3.0",
+    "sentry-sdk",
+]
+
+[dependency-groups]
+# Installed by every `uv sync` and `uv run` (uv's default group), so a
+# rebuilt .venv always has the pre-commit hook's tools; deploys leave it
+# out with --no-dev.
+dev = [
+    "pytest>=8.3.2",
+    "pytest-cov>=5.0.0",
+    "respx>=0.21.0",
+    "mypy>=1.11.2",
+    "pre-commit>=3.8.0",
+    "ruff>=0.8.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/deejaytools_worker_cog/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/deejaytools_worker_cog"]
+
+[tool.coverage.run]
+branch = true
+source = ["src"]
+
+[tool.coverage.report]
+# TEST-019: CI fails below this floor. Raise it as coverage rises; lowering it is a reviewed edit.
+fail_under = 90
+show_missing = true
+skip_empty = true
+ignore_errors = true
+
+[tool.mypy]
+python_version = "3.14"
+strict = false
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+# The unit suite (no I/O) and the consumer side of api-deejaytools' worker
+# contract.
+testpaths = ["tests/unit", "tests/contract"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "W",
+    "F",
+    "I",
+    "B",
+    "C4",
+    "UP",
+    "ARG",
+    "SIM",
+]
+ignore = [
+    "E501",
+    "B008",
+    "ARG001",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["deejaytools_worker_cog"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.uv]
+# The uv minor every lock in the fleet is written with. A range, not an exact
+# pin: Dependabot runs its own single uv and refuses to update a repository
+# whose pin excludes it, and it follows uv's patch releases. setup-uv reads
+# this in CI and installs the newest uv inside the range; a uv outside it
+# refuses to run instead of rewriting the lock's revision. Moving to a new
+# minor is a fleet sweep: bump this everywhere, then re-lock, in commits of
+# their own.
+required-version = ">=0.13.0,<0.14"

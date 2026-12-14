@@ -1,0 +1,60 @@
+name: CI
+
+# The canonical pipeline, from mini-app-polis/.github at its current major
+# (that repository's README, "The canonical pipeline"), with this
+# repository's inputs: python-service, deployed as one AWS Lambda function
+# behind its own SQS FIFO queue, deejaytools-worker-jobs.fifo
+# (ecosystem-standards ADR-0020). Every stage is a job of this one run, so
+# the run's graph shows every stage of a commit with its result.
+#
+# The function is production's and there is no development one, so no
+# function-name-development is given: on dev a commit is tested and built,
+# and deploy and verify skip development and say so.
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # The pipeline's stages ask for these, and GitHub checks a reusable
+  # workflow's permissions before any job's `if`; each stage is granted
+  # only its own.
+  pipeline:
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+      packages: write
+      statuses: write
+    uses: mini-app-polis/.github/.github/workflows/pipeline.yml@v3
+    with:
+      profile: python-service
+      python-version: "3.14"
+      # The unit stage runs tests/unit alone with no floor; the integration
+      # stage runs the whole suite (this repository has no integration suite
+      # of its own: tests/unit and tests/contract), and pyproject's coverage
+      # floor gates there.
+      unit-pytest-args: "tests/unit --cov=src --cov-report=term-missing --cov-fail-under=0"
+      integration-pytest-args: "tests/unit tests/contract --cov=src --cov-report=term-missing"
+      # The consumer side of api-deejaytools' worker contract
+      # (tests/contract/fixtures/worker_contract.json). It calls nothing:
+      # every interaction is played against the client offline, so it
+      # takes no key.
+      contract-suite: repository
+      contract-commands: uv sync --locked && uv run pytest tests/contract --no-cov -p no:cacheprovider -rA
+      contract-key-env: ""
+      # These match the function declared in mini-app-polis/infra
+      # (module "deejaytools_worker"); the deploy refuses an artifact built
+      # for anything else. x86_64, as infra declares it.
+      lambda-handler: deejaytools_worker_cog.worker.lambda_handler
+      lambda-architecture: x86_64
+      aws-role-arn: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      aws-region: ${{ vars.AWS_REGION }}
+      lambda-function-name: ${{ vars.AWS_FUNCTION_NAME }}
+    # The promote App's credentials for the release, the evaluation key and
+    # the errors channel's webhook, which the pipeline passes to its stages.
+    secrets: inherit

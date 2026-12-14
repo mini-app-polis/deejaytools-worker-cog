@@ -1,0 +1,214 @@
+"""The consumer side of api-deejaytools' worker contract.
+
+fixtures/worker_contract.json is a copy of api-deejaytools'
+tests/fixtures/worker_contract.json, which pins what this worker relies on:
+the messages that wake it and the ``/v1/worker`` routes it calls.
+api-deejaytools' own tests hold the API to that file; these hold this
+worker's client and message parsing to it. Every interaction is played
+against the real client through an httpx.MockTransport that answers with
+the contract's shapes, and checks the request the client sent.
+
+A change to the contract is made in both repositories. When the two
+checkouts sit side by side (a developer's machine),
+``test_the_pinned_copy_matches_the_providers`` says when they differ.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from deejaytools_worker_cog import config, jobs, worker
+from deejaytools_worker_cog.api_client import (
+    LeaseLost,
+    NotHandedToWorker,
+    WorkerApi,
+    WorkerApiError,
+)
+
+FIXTURE = Path(__file__).parent / "fixtures" / "worker_contract.json"
+CONTRACT: dict[str, Any] = json.loads(FIXTURE.read_text())
+PROVIDER_COPY = (
+    Path(__file__).resolve().parents[3]
+    / "api-deejaytools"
+    / "tests"
+    / "fixtures"
+    / "worker_contract.json"
+)
+
+JOB_ID = "job-1"
+CLAIM_ID = "claim-1"
+_TYPES: dict[str, type] = {"string": str, "integer": int, "boolean": bool}
+_EXAMPLES: dict[str, Any] = {"string": "s", "integer": 1, "boolean": False}
+
+
+def example(shape: Any) -> Any:
+    """A value of ``shape``, as the contract writes shapes."""
+    if isinstance(shape, str) and shape in _EXAMPLES:
+        return _EXAMPLES[shape]
+    if isinstance(shape, dict):
+        return {k: example(v) for k, v in shape.items()}
+    if isinstance(shape, list):
+        return [example(shape[0])]
+    return shape
+
+
+def mismatches(value: Any, shape: Any, at: str = "$") -> list[str]:
+    """Where ``value`` differs from ``shape`` (api-deejaytools'
+    tests/worker_contract.py, the same rules)."""
+    if isinstance(shape, str) and shape in _TYPES:
+        ok = isinstance(value, _TYPES[shape]) and not (
+            shape == "integer" and isinstance(value, bool)
+        )
+        return [] if ok else [f"{at}: {value!r} is not {shape}"]
+    if shape is None:
+        return [] if value is None else [f"{at}: {value!r} is not null"]
+    if isinstance(shape, dict):
+        if not isinstance(value, dict):
+            return [f"{at}: {value!r} is not an object"]
+        if set(value) != set(shape):
+            return [f"{at}: keys {sorted(value)} are not {sorted(shape)}"]
+        return [m for k in shape for m in mismatches(value[k], shape[k], f"{at}.{k}")]
+    if isinstance(shape, list):
+        if not isinstance(value, list):
+            return [f"{at}: {value!r} is not a list"]
+        return [
+            m
+            for i, v in enumerate(value)
+            for m in mismatches(v, shape[0], f"{at}[{i}]")
+        ]
+    return [] if value == shape else [f"{at}: {value!r} is not {shape!r}"]
+
+
+def _calls(body: dict[str, Any]) -> dict[str, Callable[[WorkerApi], Any]]:
+    """Each contract path, and the client call that reaches it."""
+    return {
+        "/v1/worker/drive-jobs/claim": lambda api: api.claim_drive_job(),
+        "/v1/worker/drive-jobs/{job_id}/complete": lambda api: api.complete_drive_job(
+            JOB_ID
+        ),
+        "/v1/worker/drive-jobs/{job_id}/fail": lambda api: api.fail_drive_job(
+            JOB_ID, body.get("error", "e"), refused=body.get("refused", False)
+        ),
+        "/v1/worker/folder-sweep/claim": lambda api: api.claim_folder_sweep(),
+        "/v1/worker/folder-sweep/{claim_id}/complete": lambda api: (
+            api.complete_folder_sweep(CLAIM_ID, body.get("trashed", 0))
+        ),
+    }
+
+
+ERRORS: dict[str, type[WorkerApiError]] = {
+    "NOT_HANDED_TO_WORKER": NotHandedToWorker,
+    "LEASE_LOST": LeaseLost,
+}
+
+
+def _play(interaction: dict[str, Any]) -> tuple[list[httpx.Request], Any]:
+    """Run the client call for ``interaction`` against the contract's
+    answer; the requests it sent, and what it returned or raised."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if "error" in interaction:
+            body = {"error": {"code": interaction["error"], "message": "m"}}
+        else:
+            body = {"data": example(interaction["data"]), "meta": {"version": "v1"}}
+        return httpx.Response(interaction["status"], json=body)
+
+    api = WorkerApi(
+        "https://api.example",
+        "the-key",
+        transport=httpx.MockTransport(handler),
+        sleep=lambda *_: None,
+    )
+    call = _calls(interaction.get("body", {}))[interaction["path"]]
+    try:
+        outcome: Any = call(api)
+    except WorkerApiError as exc:
+        outcome = exc
+    return seen, outcome
+
+
+@pytest.mark.parametrize(
+    "interaction", CONTRACT["interactions"], ids=lambda i: i["name"]
+)
+def test_the_client_makes_each_pinned_interaction(interaction: dict[str, Any]) -> None:
+    seen, outcome = _play(interaction)
+
+    assert len(seen) == 1
+    request = seen[0]
+    path = interaction["path"].format(job_id=JOB_ID, claim_id=CLAIM_ID)
+    assert (request.method, request.url.path) == (interaction["method"], path)
+    auth = CONTRACT["auth"]
+    assert request.headers[auth["header"]] == f"{auth['scheme']} the-key"
+    if "body" in interaction:
+        sent = json.loads(request.content)
+        assert sent == interaction["body"]
+        assert mismatches(sent, example_shape(interaction["body"])) == []
+    else:
+        assert request.content == b""
+
+    if "error" in interaction:
+        expected = ERRORS.get(interaction["error"], WorkerApiError)
+        assert type(outcome) is expected
+        assert (outcome.status, outcome.code) == (
+            interaction["status"],
+            interaction["error"],
+        )
+    else:
+        assert not isinstance(outcome, Exception)
+
+
+def example_shape(body: dict[str, Any]) -> dict[str, Any]:
+    """The shape of a pinned request body: each value's type."""
+    names = {str: "string", bool: "boolean", int: "integer"}
+    return {k: names[type(v)] for k, v in body.items()}
+
+
+def test_the_claims_are_read_into_what_the_flows_use() -> None:
+    by_name = {i["name"]: i for i in CONTRACT["interactions"]}
+    _, job = _play(by_name["claim a Drive job"])
+    assert (job.id, job.kind, job.file_id) == ("s", "s", "s")
+    _, none = _play(by_name["no Drive job is due"])
+    assert none is None
+    _, claim = _play(by_name["claim the folder sweep"])
+    assert claim.claim_id == "s" and claim.limit == 1 and claim.keeps("s", "s")
+
+
+def test_every_route_the_client_calls_is_pinned() -> None:
+    pinned = {i["path"] for i in CONTRACT["interactions"]}
+    assert set(_calls({})) == pinned
+
+
+def test_the_key_is_the_one_this_worker_reads() -> None:
+    assert CONTRACT["consumer"] == "deejaytools-worker-cog"
+    assert CONTRACT["auth"]["key"] == config.API_KEY_VAR
+
+
+def test_the_drive_job_kinds_are_the_ones_this_worker_runs() -> None:
+    assert set(CONTRACT["queue"]["drive_job_kinds"]) == jobs.DRIVE_JOB_KINDS
+
+
+@pytest.mark.parametrize("name", sorted(CONTRACT["queue"]["messages"]))
+def test_each_pinned_message_is_one_this_worker_reads(name: str) -> None:
+    shape = CONTRACT["queue"]["messages"][name]
+    message = example(shape)
+    if name == "drive_job":
+        message["payload"]["job_type"] = sorted(CONTRACT["queue"]["drive_job_kinds"])[0]
+    else:
+        message["payload"]["job_type"] = "folder_sweep"
+    parsed = worker._message_of(json.dumps(message))
+    assert parsed.type == shape["type"] and parsed.version == shape["version"]
+    assert mismatches(parsed.model_dump(), shape) == []
+
+
+def test_the_pinned_copy_matches_the_providers() -> None:
+    if not PROVIDER_COPY.exists():
+        pytest.skip("api-deejaytools is not checked out beside this repository")
+    assert json.loads(PROVIDER_COPY.read_text()) == CONTRACT
