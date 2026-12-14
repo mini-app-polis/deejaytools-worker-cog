@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from mini_app_polis.pipeline_status import RunReport
 
-from deejaytools_worker_cog import jobs, worker
+from deejaytools_worker_cog import jobs, song_steps, worker
 from tests.unit.fakes import FakeApi
 
 DRIVE_JOB = {
@@ -51,6 +51,16 @@ def ran(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
     monkeypatch.setattr(
         jobs, "run_folder_sweep", lambda *args: seen.append(("folder-sweep", args[2]))
     )
+    for flow, name in (
+        ("song-lengths", "run_song_lengths"),
+        ("audio-checks", "run_audio_checks"),
+        ("waveforms", "run_waveforms"),
+    ):
+        monkeypatch.setattr(
+            song_steps,
+            name,
+            lambda *args, flow=flow: seen.append((flow, args[2])),
+        )
     seen.append(("api", api))
     return seen
 
@@ -74,6 +84,27 @@ def test_a_folder_sweep_message_runs_the_sweep(ran: list[tuple[str, Any]]) -> No
 
 
 @pytest.mark.parametrize(
+    ("type_", "job_type", "flow"),
+    [
+        ("deejaytools.song-length", "song_length", "song-lengths"),
+        ("deejaytools.audio-check", "audio_check", "audio-checks"),
+        ("deejaytools.waveform", "waveform", "waveforms"),
+    ],
+)
+def test_each_song_steps_message_runs_its_claim_loop(
+    ran: list[tuple[str, Any]], type_: str, job_type: str, flow: str
+) -> None:
+    body = {
+        "type": type_,
+        "version": 1,
+        "payload": {"job_type": job_type, "song_id": "s1"},
+    }
+    assert worker.lambda_handler(_event(body), None) == {"batchItemFailures": []}
+    ran_flow, report = ran[1]
+    assert (ran_flow, report.flow_name, report.run_id) == (flow, flow, "m1")
+
+
+@pytest.mark.parametrize(
     "body",
     [
         "not json",
@@ -81,6 +112,11 @@ def test_a_folder_sweep_message_runs_the_sweep(ran: list[tuple[str, Any]]) -> No
         {**DRIVE_JOB, "version": 2},
         {**DRIVE_JOB, "payload": {"job_type": "song_build", "job_id": "j1"}},
         {**DRIVE_JOB, "payload": {"job_type": "trash"}},
+        {
+            "type": "deejaytools.waveform",
+            "version": 1,
+            "payload": {"job_type": "waveform"},
+        },
     ],
 )
 def test_a_message_this_worker_does_not_speak_comes_back_to_dead_letter(

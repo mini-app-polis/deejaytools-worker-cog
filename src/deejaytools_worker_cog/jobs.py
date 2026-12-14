@@ -109,7 +109,9 @@ def default_drive(*, to_trash: bool) -> Drive:
     )
 
 
-def _time_left_to_claim() -> bool:
+def time_left_to_claim() -> bool:
+    """Whether the run has time for another claim (:data:`CLAIM_RESERVE_SECONDS`
+    or more before its deadline, or no deadline)."""
     left = remaining_seconds()
     return left is None or left > CLAIM_RESERVE_SECONDS
 
@@ -519,7 +521,7 @@ def run_drive_jobs(api: WorkerApi, drive: Drive, report: RunReport) -> None:
     in the API, the flow stops.
     """
     while True:
-        if not _time_left_to_claim():
+        if not time_left_to_claim():
             report.notice("stopped_for_time")
             log.warning("drive_jobs_stopped reason=deadline")
             return

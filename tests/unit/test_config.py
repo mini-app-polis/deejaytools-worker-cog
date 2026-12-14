@@ -42,4 +42,13 @@ def test_effective_settings_name_every_setting() -> None:
         "KAIANO_API_BASE_URL",
         "DEEJAYTOOLS_WORKER_COG_API_KEY",
         "GOOGLE_DRIVE_PARENT_FOLDER_ID",
+        "FFMPEG_PATH",
     }
+
+
+def test_ffmpeg_is_the_lambda_layers_unless_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert config.ffmpeg_path() == "/opt/bin/ffmpeg"
+    monkeypatch.setenv("FFMPEG_PATH", " /usr/bin/ffmpeg ")
+    assert config.ffmpeg_path() == "/usr/bin/ffmpeg"

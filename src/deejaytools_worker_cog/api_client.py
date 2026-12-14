@@ -14,6 +14,11 @@ to the worker:
 - ``409 LEASE_LOST``: the claim's lease ran out and the job or sweep was
   claimed again; whoever holds it now reports it. :class:`LeaseLost`.
 
+Song lengths, audio checks and waveforms have no job row: each is claimed
+one song at a time (``/v1/worker/{song-lengths,audio-checks,waveforms}``),
+the song leased to the claim, and completed with what the worker measured
+or failed with its error, under the claim's id.
+
 Anything else that is not a 2xx is :class:`WorkerApiError`; a
 ``build_fx_song`` job's staged bytes answer ``404 NOT_FOUND`` when nothing is
 staged any more, which fails the job. The shapes are
@@ -40,6 +45,10 @@ ERROR_TEXT_LIMIT = 2000
 #: Seconds per request. Every call is one small JSON body, or the staged
 #: bytes of an FX file (a short sound effect).
 TIMEOUT_SECONDS = 30.0
+
+#: Seconds for an audio check's completion, in which the API makes SH Labs'
+#: AI detection call (up to three attempts of a minute each, with backoff).
+AUDIO_CHECK_TIMEOUT_SECONDS = 240.0
 
 #: Answers worth another try (PIPE-007): Railway's proxy while the service
 #: restarts, and the API saying it is unavailable for a moment.
@@ -351,6 +360,89 @@ class _SweepClaimAnswer(BaseModel):
     )
 
 
+class SongClaim(BaseModel):
+    """A song leased to the worker for one of its song steps: the song and
+    its Drive file to download."""
+
+    claim_id: str = Field(..., description="The claim's id.")
+    lease_expires_at: int = Field(
+        ..., description="When the claim's lease runs out (epoch milliseconds)."
+    )
+    song_id: str = Field(..., description="The song to measure.")
+    drive_file_id: str = Field(..., description="The song's file in Drive.")
+
+
+class AudioCheckClaim(SongClaim):
+    """A song leased for its audio check."""
+
+    extension: str | None = Field(
+        default=None,
+        description="The extension the song's names give; None: read it from the bytes.",
+    )
+    peaks: int = Field(..., ge=0, description="How many waveform points to draw.")
+
+
+class WaveformClaim(SongClaim):
+    """A song leased for its waveform."""
+
+    suffix: str = Field(..., description="The suffix to decode the file under.")
+    peaks: int = Field(..., ge=0, description="How many waveform points to draw.")
+
+
+class AudioCheckResult(BaseModel):
+    """What the worker measured of a song's file, as the API's check stores
+    it: None where a value was not measured, ``error`` when the file could
+    not be measured (with whatever was measured before)."""
+
+    extension: str | None = Field(
+        default=None, description="The file's extension, without the dot."
+    )
+    codec: str | None = Field(default=None, description="The audio codec.")
+    container: str | None = Field(default=None, description="The container format.")
+    sample_rate_hz: int | None = Field(default=None, description="The sample rate.")
+    bit_depth: int | None = Field(
+        default=None, description="The bit depth, where the codec has one."
+    )
+    bitrate_bps: int | None = Field(
+        default=None, description="The stream's bitrate, else the file's."
+    )
+    channels: int | None = Field(default=None, description="How many channels.")
+    duration_s: float | None = Field(
+        default=None, description="How long the file plays, in seconds."
+    )
+    integrated_lufs: float | None = Field(
+        default=None, description="Integrated loudness, LUFS."
+    )
+    true_peak_dbtp: float | None = Field(default=None, description="True peak, dBTP.")
+    max_short_term_lufs: float | None = Field(
+        default=None, description="The loudest short-term loudness, LUFS."
+    )
+    loudness_range_lu: float | None = Field(
+        default=None, description="Loudness range, LU."
+    )
+    waveform_peaks: list[float] | None = Field(
+        default=None, description="Each stretch's peak, 0 to 1, in play order."
+    )
+    waveform_rms: list[float] | None = Field(
+        default=None, description="Each stretch's RMS level, 0 to 1, in play order."
+    )
+    error: str | None = Field(
+        default=None, description="Why the file could not be measured."
+    )
+
+
+class _SongClaimAnswer(BaseModel):
+    claim: dict[str, Any] | None = Field(
+        ..., description="The song claim, or None when no song is due."
+    )
+
+
+#: The route segment of each song step.
+SONG_LENGTHS = "song-lengths"
+AUDIO_CHECKS = "audio-checks"
+WAVEFORMS = "waveforms"
+
+
 def _error_of(response: httpx.Response) -> WorkerApiError:
     code, message = "HTTP_ERROR", response.reason_phrase or "error"
     try:
@@ -398,7 +490,12 @@ class WorkerApi:
         self._client.close()
 
     def _send(
-        self, method: str, path: str, body: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        timeout: float = TIMEOUT_SECONDS,
     ) -> httpx.Response:
         """Send the request and return its successful answer. Retries a
         transport error or a 502/503/504; raises :class:`WorkerApiError` on
@@ -406,7 +503,9 @@ class WorkerApi:
         last: Exception | None = None
         for attempt in range(1, ATTEMPTS + 1):
             try:
-                response = self._client.request(method, path, json=body)
+                response = self._client.request(
+                    method, path, json=body, timeout=timeout
+                )
             except httpx.TransportError as exc:
                 last = exc
             else:
@@ -420,9 +519,15 @@ class WorkerApi:
         assert last is not None
         raise last
 
-    def _post(self, path: str, body: dict[str, Any] | None = None) -> Any:
+    def _post(
+        self,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        timeout: float = TIMEOUT_SECONDS,
+    ) -> Any:
         """POST ``body`` and return the envelope's ``data``."""
-        return self._send("POST", path, body).json()["data"]
+        return self._send("POST", path, body, timeout=timeout).json()["data"]
 
     def claim_drive_job(self) -> DriveJob | None:
         """The oldest due Drive job handed to the worker, now leased to it,
@@ -468,3 +573,57 @@ class WorkerApi:
     def complete_folder_sweep(self, claim_id: str, trashed: int) -> None:
         """Release the sweep's lease, saying how many folders it trashed."""
         self._post(f"/v1/worker/folder-sweep/{claim_id}/complete", {"trashed": trashed})
+
+    def _claim_song(self, step: str) -> dict[str, Any] | None:
+        """The song ``step``'s claim route leased, or None."""
+        data = self._post(f"/v1/worker/{step}/claim")
+        return _SongClaimAnswer.model_validate(data).claim
+
+    def claim_song_length(self) -> SongClaim | None:
+        """The next song without a length, leased to the worker, or None."""
+        claim = self._claim_song(SONG_LENGTHS)
+        return None if claim is None else SongClaim.model_validate(claim)
+
+    def claim_audio_check(self) -> AudioCheckClaim | None:
+        """The next song due for its audio check, leased to the worker, or
+        None."""
+        claim = self._claim_song(AUDIO_CHECKS)
+        return None if claim is None else AudioCheckClaim.model_validate(claim)
+
+    def claim_waveform(self) -> WaveformClaim | None:
+        """The next measured song without its waveform, leased to the
+        worker, or None."""
+        claim = self._claim_song(WAVEFORMS)
+        return None if claim is None else WaveformClaim.model_validate(claim)
+
+    def complete_song_length(self, claim_id: str, duration_ms: int) -> None:
+        """Record the length read from the song's headers."""
+        self._post(
+            f"/v1/worker/{SONG_LENGTHS}/{claim_id}/complete",
+            {"duration_ms": duration_ms},
+        )
+
+    def complete_audio_check(self, claim_id: str, result: AudioCheckResult) -> None:
+        """Record the song's measurements, every field sent (None as null).
+        The API adds SH Labs' AI detection inside this request, so it may
+        take minutes (:data:`AUDIO_CHECK_TIMEOUT_SECONDS`)."""
+        self._post(
+            f"/v1/worker/{AUDIO_CHECKS}/{claim_id}/complete",
+            result.model_dump(),
+            timeout=AUDIO_CHECK_TIMEOUT_SECONDS,
+        )
+
+    def complete_waveform(
+        self, claim_id: str, peaks: list[float], rms: list[float]
+    ) -> None:
+        """Record the song's waveform: as many peaks as RMS levels."""
+        self._post(
+            f"/v1/worker/{WAVEFORMS}/{claim_id}/complete",
+            {"waveform_peaks": peaks, "waveform_rms": rms},
+        )
+
+    def fail_song_step(self, step: str, claim_id: str, error: str) -> None:
+        """Record that ``step`` could not be done for the claimed song: the
+        API stamps it as tried, for another try a day later."""
+        text = (error.strip() or "error")[:ERROR_TEXT_LIMIT]
+        self._post(f"/v1/worker/{step}/{claim_id}/fail", {"error": text})

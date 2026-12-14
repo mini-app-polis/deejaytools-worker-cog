@@ -27,6 +27,11 @@ from pydantic import BaseModel
 
 from deejaytools_worker_cog import config, jobs, worker
 from deejaytools_worker_cog.api_client import (
+    AUDIO_CHECKS,
+    SONG_LENGTHS,
+    WAVEFORMS,
+    AudioCheckClaim,
+    AudioCheckResult,
     CompletionResult,
     CopyResult,
     EventFxContext,
@@ -40,6 +45,8 @@ from deejaytools_worker_cog.api_client import (
     NotHandedToWorker,
     ShareContext,
     ShareFolderResult,
+    SongClaim,
+    WaveformClaim,
     WorkerApi,
     WorkerApiError,
 )
@@ -132,6 +139,27 @@ def _calls(body: dict[str, Any]) -> dict[str, Callable[[WorkerApi], Any]]:
         "/v1/worker/folder-sweep/{claim_id}/complete": lambda api: (
             api.complete_folder_sweep(CLAIM_ID, body.get("trashed", 0))
         ),
+        "/v1/worker/song-lengths/claim": lambda api: api.claim_song_length(),
+        "/v1/worker/song-lengths/{claim_id}/complete": lambda api: (
+            api.complete_song_length(CLAIM_ID, body.get("duration_ms", 1))
+        ),
+        "/v1/worker/song-lengths/{claim_id}/fail": lambda api: api.fail_song_step(
+            SONG_LENGTHS, CLAIM_ID, body.get("error", "e")
+        ),
+        "/v1/worker/audio-checks/claim": lambda api: api.claim_audio_check(),
+        "/v1/worker/audio-checks/{claim_id}/complete": lambda api: (
+            api.complete_audio_check(CLAIM_ID, AudioCheckResult.model_validate(body))
+        ),
+        "/v1/worker/audio-checks/{claim_id}/fail": lambda api: api.fail_song_step(
+            AUDIO_CHECKS, CLAIM_ID, body.get("error", "e")
+        ),
+        "/v1/worker/waveforms/claim": lambda api: api.claim_waveform(),
+        "/v1/worker/waveforms/{claim_id}/complete": lambda api: api.complete_waveform(
+            CLAIM_ID, body.get("waveform_peaks", []), body.get("waveform_rms", [])
+        ),
+        "/v1/worker/waveforms/{claim_id}/fail": lambda api: api.fail_song_step(
+            WAVEFORMS, CLAIM_ID, body.get("error", "e")
+        ),
     }
 
 
@@ -214,7 +242,9 @@ def example_shape(body: Any) -> Any:
         return {k: example_shape(v) for k, v in body.items()}
     if isinstance(body, list):
         return [example_shape(v) for v in body]
-    return {str: "string", bool: "boolean", int: "integer"}[type(body)]
+    if body is None:
+        return None
+    return {str: "string", bool: "boolean", int: "integer", float: "number"}[type(body)]
 
 
 def test_the_claims_are_read_into_what_the_flows_use() -> None:
@@ -227,6 +257,29 @@ def test_the_claims_are_read_into_what_the_flows_use() -> None:
     assert claim.claim_id == "s" and claim.limit == 1 and claim.keeps("s", "s")
     _, staged = _play(by_name["fetch a build_fx_song job's staged bytes"])
     assert staged == STAGED
+
+
+@pytest.mark.parametrize(
+    ("name", "model"),
+    [
+        ("claim a song length", SongClaim),
+        ("claim an audio check", AudioCheckClaim),
+        ("claim a waveform", WaveformClaim),
+    ],
+)
+def test_each_song_claim_is_read_whole(name: str, model: type[BaseModel]) -> None:
+    interaction = next(i for i in CONTRACT["interactions"] if i["name"] == name)
+    _, claim = _play(interaction)
+    assert type(claim) is model
+    assert claim.model_dump() == example(interaction["data"]["claim"])
+
+
+@pytest.mark.parametrize(
+    "name", ["no song length is due", "no audio check is due", "no waveform is due"]
+)
+def test_no_song_due_reads_as_none(name: str) -> None:
+    interaction = next(i for i in CONTRACT["interactions"] if i["name"] == name)
+    assert _play(interaction)[1] is None
 
 
 _CONTEXT_CLAIMS = [
@@ -288,7 +341,7 @@ def test_each_pinned_message_is_one_this_worker_reads(name: str) -> None:
     if name == "drive_job":
         message["payload"]["job_type"] = sorted(CONTRACT["queue"]["drive_job_kinds"])[0]
     else:
-        message["payload"]["job_type"] = "folder_sweep"
+        message["payload"]["job_type"] = name
     parsed = worker._message_of(json.dumps(message))
     assert parsed.type == shape["type"] and parsed.version == shape["version"]
     assert mismatches(parsed.model_dump(), shape) == []
