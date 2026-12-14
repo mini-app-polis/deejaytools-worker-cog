@@ -9,3 +9,4 @@ repository's name first, as in `ecosystem-standards ADR-0020`.
 ## Index
 
 - [ADR-0001: The worker's contract with api-deejaytools, and its first scope](./ADR-0001-worker-contract-and-scope.md)
+- [ADR-0002: How the worker handles duplicate messages and reruns](./ADR-0002-duplicate-handling.md)

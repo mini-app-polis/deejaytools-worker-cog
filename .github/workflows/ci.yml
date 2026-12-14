@@ -35,11 +35,10 @@ jobs:
       profile: python-service
       python-version: "3.14"
       # The unit stage runs tests/unit alone with no floor; the integration
-      # stage runs the whole suite (this repository has no integration suite
-      # of its own: tests/unit and tests/contract), and pyproject's coverage
-      # floor gates there.
+      # stage runs the whole suite (tests/unit, tests/integration and
+      # tests/contract), and pyproject's coverage floor gates there.
       unit-pytest-args: "tests/unit --cov=src --cov-report=term-missing --cov-fail-under=0"
-      integration-pytest-args: "tests/unit tests/contract --cov=src --cov-report=term-missing"
+      integration-pytest-args: "tests/unit tests/integration tests/contract --cov=src --cov-report=term-missing"
       # The consumer side of api-deejaytools' worker contract
       # (tests/contract/fixtures/worker_contract.json). It calls nothing:
       # every interaction is played against the client offline, so it
