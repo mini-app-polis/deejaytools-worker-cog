@@ -2,27 +2,44 @@
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
 from typing import Any
 
 import pytest
 from mini_app_polis.deadline import RunDeadlineReached
 from mini_app_polis.google.drive import FOLDER_CACHE
+from mini_app_polis.mp3.tag import AudioTagger
 from mini_app_polis.pipeline_status import RunReport
 
 from deejaytools_worker_cog import jobs
 from deejaytools_worker_cog.api_client import (
     CopyResult,
+    EventFxResult,
+    FxOriginalResult,
+    FxTaggedResult,
     LeaseLost,
     MovedShare,
     MoveSharesResult,
     NotHandedToWorker,
     ShareFolderResult,
+    WorkerApiError,
 )
 from deejaytools_worker_cog.drive_ops import (
+    EVENT_FX_APP_PROPERTY,
+    FX_SONG_APP_PROPERTY,
+    FX_TAGGED_APP_PROPERTY,
     SUBMISSION_APP_PROPERTY,
     TEST_FILE_APP_PROPERTY,
 )
-from tests.unit.fakes import FakeApi, FakeDrive, destination, job, sweep_claim
+from tests.unit.fakes import (
+    FakeApi,
+    FakeDrive,
+    destination,
+    job,
+    mp3_bytes,
+    sweep_claim,
+)
 
 
 def _report() -> RunReport:
@@ -718,3 +735,290 @@ def test_a_lost_sweep_lease_is_noted() -> None:
     drive, _ = _drive(FakeDrive())
     jobs.run_folder_sweep(api, drive, report)  # type: ignore[arg-type]
     assert report.notes["lease_lost"] == 1
+
+
+# -- FX jobs ----------------------------------------------------------------
+
+
+def _build_job(id: str = "j1") -> Any:
+    return job(
+        id,
+        kind="build_fx_song",
+        file_id=None,
+        context={
+            "fx_song_id": "fx1",
+            "filename": "horn.mp3",
+            "mime_type": "audio/mpeg",
+        },
+    )
+
+
+def test_a_build_job_stores_the_staged_bytes_and_completes_with_the_original() -> None:
+    fake = FakeDrive()
+    api = FakeApi(claims=[_build_job(), None], staged={"j1": b"staged audio"})
+    report = _report()
+    drive, _ = _drive(fake)
+    jobs.run_drive_jobs(api, drive, report)  # type: ignore[arg-type]
+    originals = fake.path("FX", "_originals")
+    stored = [i for i, n in fake.nodes.items() if originals in n.parents]
+    assert len(stored) == 1
+    node = fake.nodes[stored[0]]
+    assert (node.name, node.content) == ("horn.mp3", b"staged audio")
+    assert node.app_properties == {FX_SONG_APP_PROPERTY: "fx1"}
+    assert api.calls[1:3] == [
+        ("staged", "j1"),
+        ("complete", "j1", FxOriginalResult(original_file_id=stored[0])),
+    ]
+    assert report.processed == 1 and report.severity == "SUCCESS"
+
+
+def test_a_build_job_rerun_reuses_the_original_an_earlier_run_stored() -> None:
+    fake = FakeDrive()
+    fake.add(
+        fake.path("FX", "_originals"),
+        "horn.mp3",
+        folder=False,
+        id="earlier",
+        app_properties={FX_SONG_APP_PROPERTY: "fx1"},
+    )
+    api = FakeApi(claims=[_build_job(), None], staged={"j1": b"staged audio"})
+    drive, _ = _drive(fake)
+    jobs.run_drive_jobs(api, drive, _report())  # type: ignore[arg-type]
+    assert not any(name == "upload_bytes" for name, _ in fake.calls)
+    assert api.calls[2] == (
+        "complete",
+        "j1",
+        FxOriginalResult(original_file_id="earlier"),
+    )
+
+
+def test_a_build_job_with_nothing_staged_is_failed_without_touching_drive() -> None:
+    fake = FakeDrive()
+    nothing = WorkerApiError(404, "NOT_FOUND", "nothing staged")
+    api = FakeApi(claims=[_build_job(), None], staged={"j1": nothing})
+    report = _report()
+    drive, built = _drive(fake)
+    jobs.run_drive_jobs(api, drive, report)  # type: ignore[arg-type]
+    assert built == []
+    assert api.calls[2] == ("fail", "j1", str(nothing), False)
+    assert report.issues["failed"] == 1
+
+
+def test_a_build_job_whose_lease_is_lost_fetching_its_bytes_is_skipped() -> None:
+    api = FakeApi(claims=[_build_job(), None], staged={"j1": _lease_lost()})
+    report = _report()
+    drive, _ = _drive(FakeDrive())
+    jobs.run_drive_jobs(api, drive, report)  # type: ignore[arg-type]
+    assert [c[0] for c in api.calls] == ["claim", "staged", "claim"]
+    assert report.notes["lease_lost"] == 1 and not report.issues
+
+
+def _retag_job(*, event_only: bool = False, replaces: str = "") -> Any:
+    return job(
+        "j1",
+        kind="retag_fx_song",
+        file_id=None,
+        context={
+            "fx_song_id": "fx1",
+            "source_file_id": "orig",
+            "tags": {"title": "Air Horn", "artist": "Walk-on - Judge", "genre": "_FX_"},
+            "mime_type": "audio/mpeg",
+            "filename": "Air Horn.mp3",
+            "tag": "fx1:abc",
+            "event_only": event_only,
+            "tagged_with": "Air Horn\x1fWalk-on - Judge",
+            "replaces": replaces,
+        },
+    )
+
+
+def _with_original(fake: FakeDrive) -> FakeDrive:
+    fake.add(
+        fake.path("FX", "_originals"),
+        "horn.mp3",
+        folder=False,
+        id="orig",
+        content=mp3_bytes(),
+    )
+    return fake
+
+
+def test_a_retag_job_tags_the_original_and_completes_echoing_the_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tagged: list[dict[str, Any]] = []
+
+    def tag(data: bytes, **tags: Any) -> bytes:
+        tagged.append({"data": data, **tags})
+        return b"tagged " + data[:4]
+
+    monkeypatch.setattr(jobs.tagging, "tag_fx_bytes", tag)
+    fake = _with_original(FakeDrive())
+    api = FakeApi(claims=[_retag_job(replaces="old-tagged"), None])
+    report = _report()
+    drive, _ = _drive(fake)
+    jobs.run_drive_jobs(api, drive, report)  # type: ignore[arg-type]
+    assert tagged == [
+        {
+            "data": mp3_bytes(),
+            "title": "Air Horn",
+            "artist": "Walk-on - Judge",
+            "genre": "_FX_",
+            "mime_type": "audio/mpeg",
+        }
+    ]
+    pool = fake.path("FX")
+    stored = [
+        i
+        for i, n in fake.nodes.items()
+        if pool in n.parents and n.name.endswith(".mp3")
+    ]
+    assert len(stored) == 1
+    node = fake.nodes[stored[0]]
+    assert (node.name, node.content) == ("Air Horn.mp3", b"tagged " + mp3_bytes()[:4])
+    assert node.app_properties == {FX_TAGGED_APP_PROPERTY: "fx1:abc"}
+    assert api.calls[1] == (
+        "complete",
+        "j1",
+        FxTaggedResult(
+            file_id=stored[0],
+            tagged_with="Air Horn\x1fWalk-on - Judge",
+            replaces="old-tagged",
+        ),
+    )
+    assert report.processed == 1
+
+
+def test_a_retag_job_writes_real_tags_with_the_shared_tagger() -> None:
+    fake = _with_original(FakeDrive())
+    api = FakeApi(claims=[_retag_job(), None])
+    drive, _ = _drive(fake)
+    jobs.run_drive_jobs(api, drive, _report())  # type: ignore[arg-type]
+    result = api.calls[1][2]
+    assert isinstance(result, FxTaggedResult) and result.replaces == ""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "tagged.mp3"
+        path.write_bytes(fake.nodes[result.file_id].content)
+        snapshot = AudioTagger().read(str(path))
+    assert getattr(snapshot, "tags", None) == {
+        "tracktitle": "Air Horn",
+        "artist": "Walk-on - Judge",
+        "genre": "_FX_",
+    }
+
+
+def test_a_retag_job_rerun_reuses_the_file_tagged_for_it() -> None:
+    fake = _with_original(FakeDrive())
+    fake.add(
+        fake.path("FX", "_event_only"),
+        "Air Horn.mp3",
+        folder=False,
+        id="earlier",
+        app_properties={FX_TAGGED_APP_PROPERTY: "fx1:abc"},
+    )
+    api = FakeApi(claims=[_retag_job(event_only=True), None])
+    drive, _ = _drive(fake)
+    jobs.run_drive_jobs(api, drive, _report())  # type: ignore[arg-type]
+    assert not any(name == "upload_bytes" for name, _ in fake.calls)
+    result = api.calls[1][2]
+    assert isinstance(result, FxTaggedResult) and result.file_id == "earlier"
+
+
+def test_a_retag_job_without_its_tags_is_failed() -> None:
+    claimed = job(
+        "j1",
+        kind="retag_fx_song",
+        file_id=None,
+        context={"fx_song_id": "fx1", "filename": "a.mp3", "mime_type": "audio/mpeg"},
+    )
+    api = FakeApi(claims=[claimed, None])
+    drive, built = _drive(FakeDrive())
+    jobs.run_drive_jobs(api, drive, _report())  # type: ignore[arg-type]
+    assert built == []
+    assert (
+        api.calls[1][0] == "fail"
+        and "context has no source_file_id" in (api.calls[1][2])
+    )
+
+
+def test_a_retag_job_whose_download_fails_is_failed_for_the_api_to_retry() -> None:
+    fake = _with_original(FakeDrive())
+    fake.fail["download_file_bytes"] = RuntimeError("drive down")
+    api = FakeApi(claims=[_retag_job(), None])
+    drive, _ = _drive(fake)
+    jobs.run_drive_jobs(api, drive, _report())  # type: ignore[arg-type]
+    assert api.calls[1] == ("fail", "j1", "drive down", False)
+
+
+def _place_job(subcategory: str = "") -> Any:
+    return job(
+        "j1",
+        kind="place_event_fx",
+        file_id=None,
+        context={
+            "event_fx_id": "efx1",
+            "source_file_id": "tagged",
+            "tag": "efx1:tagged",
+            "filename": "Air Horn.mp3",
+            "season_year": "2026",
+            "event_name": "Swing Fling",
+            "category": "Walk-on",
+            "subcategory": subcategory,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("subcategory", "folders"),
+    [("", ("Walk-on",)), ("Judge", ("Walk-on", "Judge"))],
+)
+def test_a_place_job_copies_into_the_events_category_and_completes_with_it(
+    subcategory: str, folders: tuple[str, ...]
+) -> None:
+    fake = FakeDrive()
+    fake.add(fake.path("FX"), "Air Horn.mp3", folder=False, id="tagged")
+    api = FakeApi(claims=[_place_job(subcategory), None])
+    drive, _ = _drive(fake, to_trash=True)
+    jobs.run_drive_jobs(api, drive, _report())  # type: ignore[arg-type]
+    folder = fake.path("2026", "Events", "Swing Fling", "FX", *folders)
+    copies = [i for i, n in fake.nodes.items() if folder in n.parents]
+    assert len(copies) == 1
+    assert fake.nodes[copies[0]].app_properties == {
+        EVENT_FX_APP_PROPERTY: "efx1:tagged",
+        TEST_FILE_APP_PROPERTY: "1",
+    }
+    assert api.calls[1] == (
+        "complete",
+        "j1",
+        EventFxResult(file_id=copies[0], folder_id=folder, source_file_id="tagged"),
+    )
+
+
+def test_a_place_job_rerun_reuses_the_events_copy() -> None:
+    fake = FakeDrive()
+    folder = fake.path("2026", "Events", "Swing Fling", "FX", "Walk-on")
+    fake.add(
+        folder,
+        "Air Horn.mp3",
+        folder=False,
+        id="earlier",
+        app_properties={EVENT_FX_APP_PROPERTY: "efx1:tagged"},
+    )
+    api = FakeApi(claims=[_place_job(), None])
+    drive, _ = _drive(fake)
+    jobs.run_drive_jobs(api, drive, _report())  # type: ignore[arg-type]
+    assert not any(name == "copy_file" for name, _ in fake.calls)
+    assert api.calls[1] == (
+        "complete",
+        "j1",
+        EventFxResult(file_id="earlier", folder_id=folder, source_file_id="tagged"),
+    )
+
+
+@pytest.mark.parametrize("kind", ["build_fx_song", "place_event_fx"])
+def test_an_fx_job_without_its_context_is_failed(kind: str) -> None:
+    api = FakeApi(claims=[job("j1", kind=kind, file_id=None), None])
+    drive, built = _drive(FakeDrive())
+    jobs.run_drive_jobs(api, drive, _report())  # type: ignore[arg-type]
+    assert built == []
+    assert api.calls[1] == ("fail", "j1", f"{kind} job j1 has no context", False)

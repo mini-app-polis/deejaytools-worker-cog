@@ -16,6 +16,11 @@ from deejaytools_worker_cog.api_client import (
     ATTEMPTS,
     ERROR_TEXT_LIMIT,
     CopyResult,
+    EventFxContext,
+    EventFxResult,
+    FxOriginalResult,
+    FxSongContext,
+    FxTaggedResult,
     JobContext,
     LeaseLost,
     MovedShare,
@@ -166,6 +171,128 @@ def test_complete_sends_a_share_jobs_result_without_unset_fields() -> None:
             ]
         }
     }
+
+
+RETAG_CONTEXT = {
+    "fx_song_id": "fx1",
+    "source_file_id": "orig1",
+    "tags": {"title": "Air Horn", "artist": "Stingers", "genre": "_FX_"},
+    "mime_type": "audio/mpeg",
+    "filename": "Air Horn.mp3",
+    "tag": "fx1:abc",
+    "event_only": False,
+    "tagged_with": "Air Horn\x1fStingers",
+    "replaces": "",
+}
+PLACE_CONTEXT = {
+    "event_fx_id": "efx1",
+    "source_file_id": "tagged1",
+    "tag": "efx1:tagged1",
+    "filename": "Air Horn.mp3",
+    "season_year": "2026",
+    "event_name": "Fling",
+    "category": "Walk-on",
+    "subcategory": "",
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "context", "model"),
+    [
+        (
+            "build_fx_song",
+            {"fx_song_id": "fx1", "filename": "horn.mp3", "mime_type": "audio/mpeg"},
+            FxSongContext,
+        ),
+        ("retag_fx_song", RETAG_CONTEXT, FxSongContext),
+        ("place_event_fx", PLACE_CONTEXT, EventFxContext),
+    ],
+)
+def test_claim_reads_each_fx_jobs_context_whole(
+    kind: str, context: dict[str, Any], model: type
+) -> None:
+    claimed = {**JOB, "kind": kind, "file_id": None, "context": context}
+    api, _ = _api([_ok({"job": claimed})], [])
+    job = api.claim_drive_job()
+    assert job is not None and job.context is not None
+    assert type(job.context) is model
+    assert job.context.model_dump(exclude_none=True) == context
+
+
+def test_complete_sends_each_fx_jobs_result_with_an_empty_replaces() -> None:
+    seen: list[httpx.Request] = []
+    done = _ok({"id": "j1", "status": "done"})
+    api, _ = _api([done, done, done], seen)
+    api.complete_drive_job("j1", FxOriginalResult(original_file_id="o1"))
+    api.complete_drive_job(
+        "j2", FxTaggedResult(file_id="t1", tagged_with="k", replaces="")
+    )
+    api.complete_drive_job(
+        "j3", EventFxResult(file_id="c1", folder_id="d1", source_file_id="t1")
+    )
+    assert [json.loads(r.content) for r in seen] == [
+        {"result": {"original_file_id": "o1"}},
+        {"result": {"file_id": "t1", "tagged_with": "k", "replaces": ""}},
+        {"result": {"file_id": "c1", "folder_id": "d1", "source_file_id": "t1"}},
+    ]
+
+
+def test_staged_bytes_are_read_from_the_jobs_staged_route() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200,
+            content=b"\xff\xfbaudio",
+            headers={"content-type": "application/octet-stream"},
+        )
+
+    api = WorkerApi(
+        "https://api.example/", "worker-key", transport=httpx.MockTransport(handler)
+    )
+    assert api.staged_bytes("j1") == b"\xff\xfbaudio"
+    assert (seen[0].method, seen[0].url.path) == (
+        "GET",
+        "/v1/worker/drive-jobs/j1/staged",
+    )
+    assert seen[0].headers["Authorization"] == "Bearer worker-key"
+    assert seen[0].content == b""
+
+
+@pytest.mark.parametrize(
+    ("answer", "kind"),
+    [
+        (_err(404, "NOT_FOUND"), WorkerApiError),
+        (_err(409, "LEASE_LOST"), LeaseLost),
+    ],
+)
+def test_staged_bytes_nothing_staged_or_a_lost_lease_raise(
+    answer: Any, kind: type[WorkerApiError]
+) -> None:
+    api, _ = _api([answer], [])
+    with pytest.raises(kind) as raised:
+        api.staged_bytes("j1")
+    assert type(raised.value) is kind
+    assert raised.value.status == answer[0]
+
+
+def test_staged_bytes_after_a_gateway_error_are_retried() -> None:
+    seen: list[httpx.Request] = []
+    answers = [httpx.Response(503), httpx.Response(200, content=b"abc")]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return answers.pop(0)
+
+    api = WorkerApi(
+        "https://api.example/",
+        "k",
+        transport=httpx.MockTransport(handler),
+        sleep=lambda *_: None,
+    )
+    assert api.staged_bytes("j1") == b"abc"
+    assert len(seen) == 2
 
 
 def test_claim_with_nothing_due_is_none() -> None:

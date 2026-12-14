@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import itertools
+import wave
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from mini_app_polis.google.drive import ShareResult
+from mini_app_polis.google.drive import DownloadedFile, ShareResult
 from mini_app_polis.google.types import DriveFile
 
 from deejaytools_worker_cog.api_client import (
@@ -29,6 +31,7 @@ class Node:
     app_properties: dict[str, str] = field(default_factory=dict)
     #: (address, role) of each user permission on it.
     permissions: list[tuple[str, str]] = field(default_factory=list)
+    content: bytes = b""
 
 
 class FakeDrive:
@@ -57,10 +60,14 @@ class FakeDrive:
         folder: bool = True,
         id: str | None = None,
         app_properties: dict[str, str] | None = None,
+        content: bytes = b"",
+        mime_type: str = FILE_MIME_TYPE,
     ) -> str:
         node_id = id or f"{name}-{next(self._ids)}"
-        mime = FOLDER_MIME_TYPE if folder else FILE_MIME_TYPE
-        self.nodes[node_id] = Node(name, mime, {parent}, False, app_properties or {})
+        mime = FOLDER_MIME_TYPE if folder else mime_type
+        self.nodes[node_id] = Node(
+            name, mime, {parent}, False, app_properties or {}, content=content
+        )
         return node_id
 
     def path(self, *names: str) -> str:
@@ -160,6 +167,35 @@ class FakeDrive:
             name or source.name,
             folder=False,
             app_properties=dict(app_properties or {}),
+            content=source.content,
+            mime_type=source.mime_type,
+        )
+
+    def download_file_bytes(self, file_id: str) -> DownloadedFile:
+        self._record("download_file_bytes", file_id)
+        node = self.nodes[file_id]
+        return DownloadedFile(
+            file_id=file_id, name=node.name, mime_type=node.mime_type, data=node.content
+        )
+
+    def upload_bytes(
+        self,
+        *,
+        parent_id: str,
+        filename: str,
+        content: bytes,
+        mime_type: str,
+        app_properties: dict[str, str] | None = None,
+        resumable: bool = False,
+    ) -> str:
+        self._record("upload_bytes", parent_id, filename, mime_type, resumable)
+        return self.add(
+            parent_id,
+            filename,
+            folder=False,
+            app_properties=dict(app_properties or {}),
+            content=content,
+            mime_type=mime_type,
         )
 
     def share_with_readers(
@@ -246,6 +282,8 @@ class FakeApi:
 
     claims: list[Any] = field(default_factory=list)
     sweep: Any = None
+    #: A job's staged bytes, or the exception fetching them raises.
+    staged: dict[str, Any] = field(default_factory=dict)
     raise_on: dict[str, BaseException] = field(default_factory=dict)
     calls: list[tuple[Any, ...]] = field(default_factory=list)
 
@@ -259,6 +297,14 @@ class FakeApi:
         if isinstance(answer, BaseException):
             raise answer
         return answer
+
+    def staged_bytes(self, job_id: str) -> bytes:
+        self.calls.append(("staged", job_id))
+        answer = self.staged[job_id]
+        if isinstance(answer, BaseException):
+            raise answer
+        data: bytes = answer
+        return data
 
     def complete_drive_job(
         self, job_id: str, result: CompletionResult | None = None
@@ -284,3 +330,20 @@ class FakeApi:
 
     def close(self) -> None:
         self.calls.append(("close",))
+
+
+def mp3_bytes() -> bytes:
+    """A short, silent MP3 with no tags: MPEG-1 Layer III frames, 128 kbit/s
+    at 44.1 kHz (417 bytes each)."""
+    return (bytes([0xFF, 0xFB, 0x90, 0x64]) + bytes(413)) * 20
+
+
+def wav_bytes() -> bytes:
+    """A short, silent WAV with no tags."""
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(bytes(1600))
+    return out.getvalue()

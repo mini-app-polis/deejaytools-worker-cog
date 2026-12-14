@@ -13,16 +13,22 @@ Two things, each handed over by its own switch in api-deejaytools
 that work itself, as before:
 
 - **Drive jobs of the kinds `copy`, `rename`, `move`, `trash`,
-  `share_event_folder`, `unshare_event_folder`, `share_song` and
-  `move_user_shares`.** It claims every due job and does what the API's
+  `share_event_folder`, `unshare_event_folder`, `share_song`,
+  `move_user_shares`, `build_fx_song`, `retag_fx_song` and
+  `place_event_fx`.** It claims every due job and does what the API's
   runner would: copies a submission's song into its event's division folder
   (reusing a copy already tagged for the submission), renames or moves that
   copy, moves a file to `<root>/_deprecated` (outside production, to the
   Drive trash), gives an address reader access to an event's folder or a
   song's file or takes it away, or moves a person's access from their old
-  address to their new one. Then it completes the job (a copy with its
-  copy's id, a folder share with its folder, a moved address with each share
-  it moved) or fails it, refused when Drive refuses the share.
+  address to their new one. For FX music it stores an upload's staged
+  bytes, as they arrived, in `<root>/FX/_originals/`, writes a song's tagged
+  file into the FX pool from its original (common-python-utils'
+  `AudioTagger`), and copies a tagged file into an event's FX folder for its
+  category; each FX file is found again by its Drive tag on a retry. Then
+  it completes the job (a copy with its copy's id, a folder share with its
+  folder, a moved address with each share it moved, an FX job with the file
+  it stored) or fails it, refused when Drive refuses the share.
 - **The deleted-event folder sweep.** It claims the sweep, lists the event
   folders `<root>/<season>/Events/<event>/`, and trashes those no event
   maps to and that hold no file, up to the limit the claim gives.
@@ -46,7 +52,9 @@ dead-letters. See [docs/PIPELINE.md](docs/PIPELINE.md).
 ## Outputs
 
 - Submission copies made, renamed and moved under
-  `<root>/<season>/Events/<event>/<division>/`, files moved to `_deprecated`
+  `<root>/<season>/Events/<event>/<division>/`; FX originals, tagged FX
+  files and events' FX copies under `<root>/FX/` and
+  `<root>/<season>/Events/<event>/FX/`; files moved to `_deprecated`
   (or trashed), empty event folders trashed, and reader permissions on event
   folders and song files given and removed in deejaytools' Drive tree.
 - Each job's outcome posted to api-deejaytools (`complete`, `fail`), and the

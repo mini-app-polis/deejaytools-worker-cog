@@ -15,11 +15,16 @@ from mini_app_polis import logger as logger_mod
 from mini_app_polis.deadline import RunDeadlineReached, remaining_seconds
 from mini_app_polis.pipeline_status import RunReport
 
-from deejaytools_worker_cog import drive_ops
+from deejaytools_worker_cog import drive_ops, tagging
 from deejaytools_worker_cog.api_client import (
     CompletionResult,
     CopyResult,
     DriveJob,
+    EventFxContext,
+    EventFxResult,
+    FxOriginalResult,
+    FxSongContext,
+    FxTaggedResult,
     JobContext,
     LeaseLost,
     MovedShare,
@@ -44,6 +49,9 @@ DRIVE_JOB_KINDS = frozenset(
         "unshare_event_folder",
         "share_song",
         "move_user_shares",
+        "build_fx_song",
+        "retag_fx_song",
+        "place_event_fx",
     }
 )
 
@@ -63,8 +71,8 @@ class Drive:
     """The Drive facade (built on first use) and the root folder.
 
     ``to_trash`` (outside production): a trash job puts the file in the
-    Drive trash rather than ``_deprecated``, and a copy is tagged as a test
-    file, as api-deejaytools does.
+    Drive trash rather than ``_deprecated``, and a copy or an FX file is
+    tagged as a test file, as api-deejaytools does.
     """
 
     facade: Callable[[], Any]
@@ -341,9 +349,134 @@ def run_move_shares_job(drive: Drive, job: DriveJob) -> MoveSharesResult:
     return MoveSharesResult(moved=moved)
 
 
-def run_drive_job(drive: Drive, job: DriveJob) -> CompletionResult | None:
-    """Run one claimed job; the result a ``copy``, ``share_event_folder``
-    or ``move_user_shares`` job is completed with."""
+def _fx_song_context(job: DriveJob, *fields: str) -> FxSongContext:
+    """An FX song job's context. Raises when the claim came without it or
+    without any of the named fields (``""`` and ``False`` count as given)."""
+    context = job.context
+    if not isinstance(context, FxSongContext):
+        raise RuntimeError(f"{job.kind} job {job.id} has no context")
+    missing = [name for name in fields if getattr(context, name) is None]
+    if missing:
+        raise RuntimeError(
+            f"{job.kind} job {job.id} context has no {', '.join(missing)}"
+        )
+    return context
+
+
+def run_build_fx_song_job(
+    drive: Drive, job: DriveJob, api: WorkerApi
+) -> FxOriginalResult:
+    """The ``build_fx_song`` job, as api-deejaytools runs it: store the bytes
+    the upload staged, as they arrived, in ``FX/_originals``, tagged with the
+    song, or reuse the tagged original an earlier run stored. Nothing staged
+    any more (the API's 404) fails the job."""
+    context = _fx_song_context(job)
+    data = api.staged_bytes(job.id)
+    file_id = drive_ops.upload_fx_original(
+        drive.facade(),
+        drive.root(),
+        data,
+        filename=context.filename,
+        mime_type=context.mime_type,
+        fx_song_id=context.fx_song_id,
+        test_file=drive.to_trash,
+    )
+    log.info(
+        "drive_fx_song_stored job=%s fx_song=%s drive_file_id=%s",
+        job.id,
+        context.fx_song_id,
+        file_id,
+    )
+    return FxOriginalResult(original_file_id=file_id)
+
+
+def run_retag_fx_song_job(drive: Drive, job: DriveJob) -> FxTaggedResult:
+    """The ``retag_fx_song`` job, as api-deejaytools runs it: tag the song's
+    original with the claim's tags and store it in ``FX`` (``FX/_event_only``
+    for a one-event song), or reuse the file an earlier run stored with the
+    same Drive tag. Completed with the claim's ``tagged_with`` and
+    ``replaces``."""
+    context = _fx_song_context(
+        job, "source_file_id", "tags", "tag", "event_only", "tagged_with", "replaces"
+    )
+    assert context.tags is not None and context.source_file_id is not None
+    facade = drive.facade()
+    original = drive_ops.download_file(facade, context.source_file_id)
+    tagged = tagging.tag_fx_bytes(
+        original,
+        title=context.tags.title,
+        artist=context.tags.artist,
+        genre=context.tags.genre,
+        mime_type=context.mime_type,
+    )
+    file_id = drive_ops.upload_fx_tagged(
+        facade,
+        drive.root(),
+        tagged,
+        tag=context.tag or "",
+        filename=context.filename,
+        mime_type=context.mime_type,
+        event_only=bool(context.event_only),
+        test_file=drive.to_trash,
+    )
+    log.info(
+        "drive_fx_song_tagged job=%s fx_song=%s drive_file_id=%s replaces=%s",
+        job.id,
+        context.fx_song_id,
+        file_id,
+        context.replaces,
+    )
+    return FxTaggedResult(
+        file_id=file_id,
+        tagged_with=context.tagged_with or "",
+        replaces=context.replaces or "",
+    )
+
+
+def run_place_event_fx_job(drive: Drive, job: DriveJob) -> EventFxResult:
+    """The ``place_event_fx`` job, as api-deejaytools runs it: copy the
+    song's tagged file into the event's FX folder for its category (made if
+    missing), tagged with the claim's tag, or reuse a copy so tagged."""
+    context = job.context
+    if not isinstance(context, EventFxContext):
+        raise RuntimeError(f"{job.kind} job {job.id} has no context")
+    copy = drive_ops.copy_fx_to_event_folder(
+        drive.facade(),
+        drive.root(),
+        context.source_file_id,
+        tag=context.tag,
+        filename=context.filename,
+        season_year=context.season_year,
+        event_name=context.event_name,
+        category=context.category,
+        subcategory=context.subcategory or None,
+        test_file=drive.to_trash,
+    )
+    log.info(
+        "drive_event_fx_copied job=%s event_fx=%s drive_file_id=%s reused=%s",
+        job.id,
+        context.event_fx_id,
+        copy.file_id,
+        copy.reused,
+    )
+    return EventFxResult(
+        file_id=copy.file_id,
+        folder_id=copy.folder_id,
+        source_file_id=context.source_file_id,
+    )
+
+
+def run_drive_job(
+    drive: Drive, job: DriveJob, api: WorkerApi
+) -> CompletionResult | None:
+    """Run one claimed job; the result a ``copy``, ``share_event_folder``,
+    ``move_user_shares`` or FX job is completed with."""
+    if job.kind == "build_fx_song":
+        return run_build_fx_song_job(drive, job, api)
+    if job.kind == "retag_fx_song":
+        return run_retag_fx_song_job(drive, job)
+    if job.kind == "place_event_fx":
+        return run_place_event_fx_job(drive, job)
     if job.kind == "copy":
         return run_copy_job(drive, job)
     if job.kind == "share_event_folder":
@@ -372,10 +505,11 @@ def run_drive_jobs(api: WorkerApi, drive: Drive, report: RunReport) -> None:
     the API with its backoff and attempt limit, except Drive's refusals
     (:class:`DriveJobRefused`), reported ``refused`` so the API fails the job
     at once, as its runner's refusal does. A ``copy``,
-    ``share_event_folder`` or ``move_user_shares`` job is completed with its
-    result. A kind this worker does not run is failed, for the API to
-    retry. A lost lease is skipped: the
-    job's new holder reports it. Switched off in the API, the flow stops.
+    ``share_event_folder``, ``move_user_shares`` or FX job is completed with
+    its result. A kind this worker does not run is failed, for the API to
+    retry. A lost lease (at the completion, or when a build fetches its
+    staged bytes) is skipped: the job's new holder reports it. Switched off
+    in the API, the flow stops.
     """
     while True:
         if not _time_left_to_claim():
@@ -391,11 +525,15 @@ def run_drive_jobs(api: WorkerApi, drive: Drive, report: RunReport) -> None:
         if job is None:
             return
         try:
-            result = run_drive_job(drive, job)
+            result = run_drive_job(drive, job, api)
         except RunDeadlineReached:
             # Out of time mid-job: the lease runs out and the API claims it
             # again. Not the job's failure.
             raise
+        except LeaseLost:
+            report.note("lease_lost", job.id)
+            log.warning("drive_job_lease_lost job=%s", job.id)
+            continue
         except Exception as exc:  # noqa: BLE001 — reported to the API
             error = str(exc) or type(exc).__name__
             refused = isinstance(exc, DriveJobRefused)
