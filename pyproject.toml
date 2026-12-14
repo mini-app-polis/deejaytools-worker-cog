@@ -54,9 +54,9 @@ strict = false
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-# The unit suite (no I/O) and the consumer side of api-deejaytools' worker
-# contract.
-testpaths = ["tests/unit", "tests/contract"]
+# The unit suite (no I/O), the handler end to end against a mocked API and an
+# in-memory Drive, and the consumer side of api-deejaytools' worker contract.
+testpaths = ["tests/unit", "tests/integration", "tests/contract"]
 
 [tool.ruff]
 target-version = "py311"

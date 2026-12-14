@@ -97,13 +97,16 @@ doppler run -- uv run python -c 'from deejaytools_worker_cog.worker import lambd
 ## Running tests
 
 ```bash
-uv run pytest                              # tests/unit and tests/contract
+uv run pytest                              # tests/unit, tests/integration, tests/contract
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src
 ```
 
 - `tests/unit`: the client, the Drive work and the flows, with an in-memory
   Drive and a fake API. No network, no Drive.
+- `tests/integration`: the Lambda handler end to end, with its real wiring:
+  an SQS event in, the real client's requests answered by a respx router,
+  and the in-memory Drive. No network, no Drive.
 - `tests/contract`: the consumer side of api-deejaytools' worker contract.
   `tests/contract/fixtures/worker_contract.json` is a copy of
   api-deejaytools' `tests/fixtures/worker_contract.json`; every pinned

@@ -63,7 +63,7 @@ class NotHandedToWorker(WorkerApiError):
 
 
 class LeaseLost(WorkerApiError):
-    """The claim no longer holds its lease."""
+    """The claim's lease ran out and the job or sweep was claimed again."""
 
 
 class JobContext(BaseModel):
@@ -73,14 +73,29 @@ class JobContext(BaseModel):
     ``file_id``; ``move`` ``file_id`` and the destination. ``subfolder`` is
     ``""`` for the division folder itself."""
 
-    submission_id: str
-    filename: str
-    file_id: str | None = None
-    source_file_id: str | None = None
-    season_year: str | None = None
-    event_name: str | None = None
-    division: str | None = None
-    subfolder: str | None = None
+    submission_id: str = Field(
+        ..., description="The submission the job's file belongs to."
+    )
+    filename: str = Field(..., description="The name the file gets in Drive.")
+    file_id: str | None = Field(
+        default=None, description="The copy a rename or move works on."
+    )
+    source_file_id: str | None = Field(
+        default=None, description="The uploaded file a copy is made from."
+    )
+    season_year: str | None = Field(
+        default=None, description="The destination's season folder name."
+    )
+    event_name: str | None = Field(
+        default=None, description="The destination's event folder name."
+    )
+    division: str | None = Field(
+        default=None, description="The destination's division folder name."
+    )
+    subfolder: str | None = Field(
+        default=None,
+        description='The round folder under the division, "" for the division folder itself.',
+    )
 
 
 class ShareContext(BaseModel):
@@ -93,24 +108,43 @@ class ShareContext(BaseModel):
     ``event_id``, ``user_id`` and ``song_id`` are for logs and reasons: an
     address never goes into either."""
 
-    email: str
-    event_id: str | None = None
-    user_id: str | None = None
-    song_id: str | None = None
-    file_id: str | None = None
-    season_year: str | None = None
-    event_name: str | None = None
-    previous_email: str | None = None
-    folder_ids: list[str] | None = None
-    song_file_ids: list[str] | None = None
+    email: str = Field(
+        ...,
+        description="The address to share with (or the new one, for move_user_shares).",
+    )
+    event_id: str | None = Field(
+        default=None, description="The event, for logs and reasons."
+    )
+    user_id: str | None = Field(
+        default=None, description="The user, for logs and reasons."
+    )
+    song_id: str | None = Field(
+        default=None, description="The song, for logs and reasons."
+    )
+    file_id: str | None = Field(
+        default=None, description="The song file a share_song job shares."
+    )
+    season_year: str | None = Field(
+        default=None, description="The event folder's season folder name."
+    )
+    event_name: str | None = Field(default=None, description="The event folder's name.")
+    previous_email: str | None = Field(
+        default=None, description="The address move_user_shares takes the shares from."
+    )
+    folder_ids: list[str] | None = Field(
+        default=None, description="The event folders to unshare or move shares on."
+    )
+    song_file_ids: list[str] | None = Field(
+        default=None, description="The song files move_user_shares moves shares on."
+    )
 
 
 class FxTags(BaseModel):
     """The tags a ``retag_fx_song`` job writes."""
 
-    title: str
-    artist: str
-    genre: str
+    title: str = Field(..., description="The title tag.")
+    artist: str = Field(..., description="The artist tag.")
+    genre: str = Field(..., description="The genre tag.")
 
 
 class FxSongContext(BaseModel):
@@ -122,15 +156,29 @@ class FxSongContext(BaseModel):
     and what its completion echoes (``tagged_with``, ``replaces``, ``""`` for
     none)."""
 
-    fx_song_id: str
-    filename: str
-    mime_type: str
-    source_file_id: str | None = None
-    tags: FxTags | None = None
-    tag: str | None = None
-    event_only: bool | None = None
-    tagged_with: str | None = None
-    replaces: str | None = None
+    fx_song_id: str = Field(..., description="The FX song the job is for.")
+    filename: str = Field(..., description="The name the file gets in Drive.")
+    mime_type: str = Field(..., description="The file's MIME type.")
+    source_file_id: str | None = Field(
+        default=None, description="The stored original a retag_fx_song job tags."
+    )
+    tags: FxTags | None = Field(
+        default=None, description="The tags a retag_fx_song job writes."
+    )
+    tag: str | None = Field(
+        default=None, description="The tagged file's Drive appProperty value."
+    )
+    event_only: bool | None = Field(
+        default=None,
+        description="Whether the tagged file goes in the event-only folder.",
+    )
+    tagged_with: str | None = Field(
+        default=None, description="What the completion echoes as tagged_with."
+    )
+    replaces: str | None = Field(
+        default=None,
+        description='The file the tagged one replaces, echoed in the completion; "" for none.',
+    )
 
 
 class EventFxContext(BaseModel):
@@ -138,14 +186,17 @@ class EventFxContext(BaseModel):
     file to copy, the copy's Drive ``tag`` and ``filename``, and the event's
     FX folder (``subcategory`` ``""`` for the category folder itself)."""
 
-    event_fx_id: str
-    source_file_id: str
-    tag: str
-    filename: str
-    season_year: str
-    event_name: str
-    category: str
-    subcategory: str
+    event_fx_id: str = Field(..., description="The event FX placement the job is for.")
+    source_file_id: str = Field(..., description="The tagged FX file to copy.")
+    tag: str = Field(..., description="The copy's Drive appProperty value.")
+    filename: str = Field(..., description="The name the copy gets in Drive.")
+    season_year: str = Field(..., description="The event's season folder name.")
+    event_name: str = Field(..., description="The event's folder name.")
+    category: str = Field(..., description="The FX category folder name.")
+    subcategory: str = Field(
+        ...,
+        description='The subcategory folder name, "" for the category folder itself.',
+    )
 
 
 class DriveJob(BaseModel):
@@ -154,32 +205,45 @@ class DriveJob(BaseModel):
     :class:`ShareContext`, an FX song's a :class:`FxSongContext` and an
     event FX copy's an :class:`EventFxContext`."""
 
-    id: str
-    kind: str
-    file_id: str | None = None
-    attempts: int
-    lease_expires_at: int
+    id: str = Field(..., description="The job's id.")
+    kind: str = Field(..., description="The job's kind, e.g. trash or copy.")
+    file_id: str | None = Field(
+        default=None,
+        description="The Drive file the job works on, for the kinds that name one.",
+    )
+    attempts: int = Field(
+        ..., description="How many failed attempts the API has recorded for the job."
+    )
+    lease_expires_at: int = Field(
+        ..., description="When this claim's lease runs out (epoch milliseconds)."
+    )
     context: (
         Annotated[
             JobContext | ShareContext | FxSongContext | EventFxContext,
             Field(union_mode="left_to_right"),
         ]
         | None
-    ) = None
+    ) = Field(
+        default=None,
+        description="What the job's runner would pass to Drive, as the API resolved it at the claim.",
+    )
 
 
 class CopyResult(BaseModel):
     """The copy a ``copy`` job made, or the tagged one it found
     (``reused``)."""
 
-    file_id: str
-    reused: bool = False
+    file_id: str = Field(..., description="The copy's Drive file id.")
+    reused: bool = Field(
+        default=False,
+        description="Whether the copy already existed, tagged for the submission.",
+    )
 
 
 class ShareFolderResult(BaseModel):
     """The event folder a ``share_event_folder`` job shared."""
 
-    folder_id: str
+    folder_id: str = Field(..., description="The shared event folder's Drive id.")
 
 
 class MovedShare(BaseModel):
@@ -188,40 +252,53 @@ class MovedShare(BaseModel):
     for a song file, whether sharing it with the new address went through
     (``shared``)."""
 
-    kind: Literal["folder", "song_file"]
-    file_id: str
-    removed: int = Field(..., ge=0)
-    shared: bool | None = None
+    kind: Literal["folder", "song_file"] = Field(
+        ..., description="Whether it is an event folder or a song file."
+    )
+    file_id: str = Field(..., description="The folder's or file's Drive id.")
+    removed: int = Field(
+        ...,
+        ge=0,
+        description="How many reader permissions for the old address were removed.",
+    )
+    shared: bool | None = Field(
+        default=None,
+        description="For a song file, whether sharing it with the new address went through.",
+    )
 
 
 class MoveSharesResult(BaseModel):
     """Every share a ``move_user_shares`` job moved."""
 
-    moved: list[MovedShare]
+    moved: list[MovedShare] = Field(
+        ..., description="Each folder and song file the job moved shares on."
+    )
 
 
 class FxOriginalResult(BaseModel):
     """The original a ``build_fx_song`` job stored."""
 
-    original_file_id: str
+    original_file_id: str = Field(
+        ..., description="The stored original's Drive file id."
+    )
 
 
 class FxTaggedResult(BaseModel):
     """The tagged file a ``retag_fx_song`` job wrote, with the claim's
     ``tagged_with`` and ``replaces``."""
 
-    file_id: str
-    tagged_with: str
-    replaces: str
+    file_id: str = Field(..., description="The tagged file's Drive id.")
+    tagged_with: str = Field(..., description="The claim's tagged_with, echoed.")
+    replaces: str = Field(..., description="The claim's replaces, echoed.")
 
 
 class EventFxResult(BaseModel):
     """The copy a ``place_event_fx`` job made, its folder, and the claim's
     ``source_file_id``."""
 
-    file_id: str
-    folder_id: str
-    source_file_id: str
+    file_id: str = Field(..., description="The copy's Drive file id.")
+    folder_id: str = Field(..., description="The Drive folder the copy is in.")
+    source_file_id: str = Field(..., description="The claim's source_file_id, echoed.")
 
 
 #: What a completion carries, for the kinds completed with a result.
@@ -239,17 +316,23 @@ class KeptFolder(BaseModel):
     """An event folder the sweep must keep: its season and name as folder
     names."""
 
-    season: str
-    name: str
+    season: str = Field(..., description="The season folder's name.")
+    name: str = Field(..., description="The event folder's name.")
 
 
 class SweepClaim(BaseModel):
     """A claimed folder sweep."""
 
-    claim_id: str
-    lease_expires_at: int
-    limit: int = Field(..., ge=0)
-    keep: list[KeptFolder]
+    claim_id: str = Field(..., description="The sweep claim's id.")
+    lease_expires_at: int = Field(
+        ..., description="When the claim's lease runs out (epoch milliseconds)."
+    )
+    limit: int = Field(
+        ..., ge=0, description="The most folders the sweep may trash this run."
+    )
+    keep: list[KeptFolder] = Field(
+        ..., description="The event folders that belong to an event."
+    )
 
     def keeps(self, season: str, name: str) -> bool:
         """Whether the folder ``<season>/Events/<name>`` belongs to an event."""
@@ -257,11 +340,15 @@ class SweepClaim(BaseModel):
 
 
 class _DriveJobClaim(BaseModel):
-    job: DriveJob | None
+    job: DriveJob | None = Field(
+        ..., description="The claimed job, or None when nothing is due."
+    )
 
 
 class _SweepClaimAnswer(BaseModel):
-    claim: SweepClaim | None
+    claim: SweepClaim | None = Field(
+        ..., description="The sweep claim, or None while another claim holds it."
+    )
 
 
 def _error_of(response: httpx.Response) -> WorkerApiError:
@@ -291,6 +378,8 @@ class WorkerApi:
         transport: httpx.BaseTransport | None = None,
         sleep: Any = time.sleep,
     ) -> None:
+        # no-retry: building the client sends no request; every request goes
+        # through _send, which retries transport errors and 502/503/504.
         self._client = httpx.Client(
             base_url=base_url.rstrip("/"),
             headers={"Authorization": f"Bearer {api_key}"},
@@ -305,6 +394,7 @@ class WorkerApi:
         return cls(config.api_base_url(), config.api_key())
 
     def close(self) -> None:
+        """Close the client's connections."""
         self._client.close()
 
     def _send(
@@ -343,7 +433,7 @@ class WorkerApi:
     def staged_bytes(self, job_id: str) -> bytes:
         """The bytes an FX upload staged for the ``build_fx_song`` job this
         worker holds. Raises :class:`WorkerApiError` (404) when nothing is
-        staged any more, :class:`LeaseLost` when the job is held no longer."""
+        staged any more, :class:`LeaseLost` when this claim's lease has run out."""
         return self._send("GET", f"/v1/worker/drive-jobs/{job_id}/staged").content
 
     def complete_drive_job(

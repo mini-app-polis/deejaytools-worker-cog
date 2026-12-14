@@ -3,6 +3,13 @@
 Each claims its work from api-deejaytools, does the Drive work, and reports
 the outcome back (api-deejaytools ADR-0020). The API keeps the claims, the
 leases and the retries; a flow holds nothing between runs.
+
+Duplicate handling (ADR-0002): a duplicate message or a rerun does no work
+twice. A message only wakes the claim loop, and the API leases each job to
+one claim, so a duplicate delivery finds nothing more to claim; a report
+answered ``LEASE_LOST`` is skipped, because the job's new holder reports it.
+A job that creates a Drive file first looks for the one already tagged for
+it (its appProperty) and reuses it, so a rerun never makes a duplicate file.
 """
 
 from __future__ import annotations
