@@ -25,6 +25,12 @@ API_KEY_VAR = "DEEJAYTOOLS_WORKER_COG_API_KEY"
 #: own setting of the same name, with the same value.
 ROOT_FOLDER_VAR = "GOOGLE_DRIVE_PARENT_FOLDER_ID"
 
+#: The FFmpeg binary the audio checks and waveforms run.
+FFMPEG_PATH_VAR = "FFMPEG_PATH"
+
+#: Where the Lambda's FFmpeg layer puts it (infra's ``layers.tf``).
+DEFAULT_FFMPEG_PATH = "/opt/bin/ffmpeg"
+
 
 class MissingSetting(RuntimeError):
     """A setting the run needs is unset or empty."""
@@ -59,6 +65,11 @@ def root_folder_id() -> str:
     return value
 
 
+def ffmpeg_path() -> str:
+    """The FFmpeg binary to run: ``FFMPEG_PATH``, or the Lambda layer's."""
+    return (os.environ.get(FFMPEG_PATH_VAR) or "").strip() or DEFAULT_FFMPEG_PATH
+
+
 def marks_test_files() -> bool:
     """Whether a trash job puts files in the Drive trash rather than
     ``_deprecated``, and a copy is tagged as a test file: everywhere but
@@ -73,4 +84,5 @@ def effective_settings() -> dict[str, object]:
         env_var_name(API_BASE_URL_VAR): env_var(API_BASE_URL_VAR).strip(),
         API_KEY_VAR: os.environ.get(API_KEY_VAR),
         ROOT_FOLDER_VAR: (os.environ.get(ROOT_FOLDER_VAR) or "").strip(),
+        FFMPEG_PATH_VAR: ffmpeg_path(),
     }

@@ -14,7 +14,12 @@ import respx
 from deejaytools_worker_cog import config
 from deejaytools_worker_cog.api_client import (
     ATTEMPTS,
+    AUDIO_CHECK_TIMEOUT_SECONDS,
+    AUDIO_CHECKS,
     ERROR_TEXT_LIMIT,
+    TIMEOUT_SECONDS,
+    AudioCheckClaim,
+    AudioCheckResult,
     CopyResult,
     EventFxContext,
     EventFxResult,
@@ -416,3 +421,47 @@ def test_from_env_without_a_key_names_the_setting(
     with pytest.raises(config.MissingSetting) as caught:
         WorkerApi.from_env()
     assert caught.value.name == "DEEJAYTOOLS_WORKER_COG_API_KEY"
+
+
+def test_an_audio_check_claim_reads_a_missing_extension_as_none() -> None:
+    seen: list[httpx.Request] = []
+    claim = {
+        "claim_id": "c1",
+        "lease_expires_at": 9,
+        "song_id": "s1",
+        "drive_file_id": "f1",
+        "extension": None,
+        "peaks": 200,
+    }
+    api, _ = _api([_ok({"claim": claim})], seen)
+    got = api.claim_audio_check()
+    assert isinstance(got, AudioCheckClaim) and got.extension is None
+    assert seen[0].url.path == "/v1/worker/audio-checks/claim"
+
+
+def test_an_audio_check_completion_waits_for_the_apis_ai_detection() -> None:
+    seen: list[httpx.Request] = []
+    api, _ = _api([_ok({}), _ok({})], seen)
+    api.complete_audio_check(
+        "c1", AudioCheckResult(error="the file has no audio stream")
+    )
+    api.complete_song_length("c1", 1000)
+    timeouts = [r.extensions["timeout"]["read"] for r in seen]
+    assert timeouts == [AUDIO_CHECK_TIMEOUT_SECONDS, TIMEOUT_SECONDS]
+    sent = json.loads(seen[0].content)
+    assert sent["error"] == "the file has no audio stream" and sent["codec"] is None
+
+
+def test_a_song_steps_failure_is_trimmed_to_the_apis_limit() -> None:
+    seen: list[httpx.Request] = []
+    api, _ = _api([_ok({})], seen)
+    api.fail_song_step(AUDIO_CHECKS, "c1", " " + "e" * (ERROR_TEXT_LIMIT + 5))
+    assert seen[0].url.path == "/v1/worker/audio-checks/c1/fail"
+    assert json.loads(seen[0].content) == {"error": "e" * ERROR_TEXT_LIMIT}
+
+
+def test_a_song_completion_whose_lease_was_lost_raises_lease_lost() -> None:
+    seen: list[httpx.Request] = []
+    api, _ = _api([_err(409, "LEASE_LOST")], seen)
+    with pytest.raises(LeaseLost):
+        api.complete_waveform("c1", [0.5], [0.3])

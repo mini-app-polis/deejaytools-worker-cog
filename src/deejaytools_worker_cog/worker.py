@@ -8,12 +8,17 @@ api-deejaytools is the only producer (its ADR-0020):
      "payload": {"job_type": "trash", "job_id": "<id>"}}
     {"type": "deejaytools.folder-sweep", "version": 1,
      "payload": {"job_type": "folder_sweep"}}
+    {"type": "deejaytools.song-length" | "deejaytools.audio-check" |
+             "deejaytools.waveform", "version": 1,
+     "payload": {"job_type": "<step>", "song_id": "<id>"}}
 
 A message only wakes the worker. A drive-job message runs the claim loop
 (every due job of the worker's kinds, not only the one named); a
-folder-sweep message runs the sweep. Both claim and report through
-api-deejaytools' ``/v1/worker`` routes. A job type the API has not handed
-over (its switch is off, ``409 NOT_HANDED_TO_WORKER``) ends the run quietly.
+folder-sweep message runs the sweep; a song step's message runs that
+step's claim loop (every due song, not only the one named). Each claims
+and reports through api-deejaytools' ``/v1/worker`` routes. A job type the
+API has not handed over (its switch is off, ``409 NOT_HANDED_TO_WORKER``)
+ends the run quietly.
 
 **Nothing is deleted until the work is done.** The event source mapping
 deletes every record the handler does not name in ``batchItemFailures``;
@@ -51,13 +56,17 @@ from mini_app_polis.lambda_worker import (
 from mini_app_polis.pipeline_status import RunReport
 from mini_app_polis.sentry import init_sentry
 
-from deejaytools_worker_cog import config, jobs
+from deejaytools_worker_cog import config, jobs, song_steps
 from deejaytools_worker_cog._version import __version__
 from deejaytools_worker_cog.api_client import WorkerApi
 from deejaytools_worker_cog.messages import (
     MESSAGE_KINDS,
+    AnyMessage,
+    AudioCheckMessage,
     DriveJobMessage,
     FolderSweepMessage,
+    SongLengthMessage,
+    WaveformMessage,
 )
 
 log = logger_mod.get_logger()
@@ -99,12 +108,19 @@ def log_report(report: RunReport) -> None:
         log.warning(line, *args)
 
 
-def _message_of(body: str) -> DriveJobMessage | FolderSweepMessage:
+#: Each song step's message, its flow's name and the flow's function in
+#: :mod:`song_steps`.
+_SONG_STEPS: dict[type, tuple[str, str]] = {
+    SongLengthMessage: ("song-lengths", "run_song_lengths"),
+    AudioCheckMessage: ("audio-checks", "run_audio_checks"),
+    WaveformMessage: ("waveforms", "run_waveforms"),
+}
+
+
+def _message_of(body: str) -> AnyMessage:
     """The message, of a kind this worker runs. Raises UnprocessableMessage
     otherwise."""
-    message = cast(
-        DriveJobMessage | FolderSweepMessage, parse_message(body, *MESSAGE_KINDS)
-    )
+    message = cast(AnyMessage, parse_message(body, *MESSAGE_KINDS))
     if (
         isinstance(message, DriveJobMessage)
         and message.payload.job_type not in jobs.DRIVE_JOB_KINDS
@@ -129,15 +145,22 @@ def process_message(body: str, *, run_id: str) -> None:
             message.payload.job_type,
             message.payload.job_id,
         )
-    else:
+    elif isinstance(message, FolderSweepMessage):
         flow = "folder-sweep"
         log.info("worker: run %s folder-sweep", run_id)
+    else:
+        flow = _SONG_STEPS[type(message)][0]
+        log.info(
+            "worker: run %s %s woken by song %s", run_id, flow, message.payload.song_id
+        )
     report = REPORTER.report(flow, run_id=run_id)
     try:
         if isinstance(message, DriveJobMessage):
             jobs.run_drive_jobs(api, drive, report)
-        else:
+        elif isinstance(message, FolderSweepMessage):
             jobs.run_folder_sweep(api, drive, report)
+        else:
+            getattr(song_steps, _SONG_STEPS[type(message)][1])(api, drive, report)
     except BaseException as exc:
         report.issue("unhandled_exception", type(exc).__name__, detail=str(exc))
         raise

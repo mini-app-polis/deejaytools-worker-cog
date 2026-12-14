@@ -13,6 +13,7 @@ on every invocation.
 | `DEEJAYTOOLS_WORKER_COG_API_KEY` | yes | `config.api_key` | This worker's named key; api-deejaytools accepts it only on `/v1/worker`. SSM. |
 | `GOOGLE_CREDENTIALS_JSON` | yes | `GoogleAPI.from_env` | deejaytools' service account, the one api-deejaytools uses. SSM. |
 | `GOOGLE_DRIVE_PARENT_FOLDER_ID` | yes | `config.root_folder_id` | The root Drive folder, as api-deejaytools has it. Read only once a job or sweep needs Drive. SSM. |
+| `FFMPEG_PATH` | no | `config.ffmpeg_path` | The FFmpeg binary the audio checks and waveforms run. Defaults to `/opt/bin/ffmpeg`, where the Lambda's FFmpeg layer (infra) puts it; set it locally to your own. |
 | `ENVIRONMENT` | no | `mini_app_polis.environment` | `production` on Lambda (infra). Outside production a trash job trashes the file rather than moving it to `_deprecated`, and a copy is tagged `deejaytools_test_file`, as api-deejaytools tags its own. |
 | `LOGGING_LEVEL` | no | `mini_app_polis.logger` | SSM, optional. |
 | `SENTRY_DSN_COGS` | no | `init_sentry` | SSM, optional; empty in production logs an ERROR at cold start (CD-038). |

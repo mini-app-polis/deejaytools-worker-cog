@@ -13,6 +13,9 @@ from pydantic import BaseModel, Field
 
 DRIVE_JOB = "deejaytools.drive-job"
 FOLDER_SWEEP = "deejaytools.folder-sweep"
+SONG_LENGTH = "deejaytools.song-length"
+AUDIO_CHECK = "deejaytools.audio-check"
+WAVEFORM = "deejaytools.waveform"
 
 
 class DriveJobPayload(BaseModel):
@@ -40,4 +43,41 @@ class FolderSweepMessage(QueueMessage[FolderSweepPayload]):
     type: Literal["deejaytools.folder-sweep"] = "deejaytools.folder-sweep"
 
 
-MESSAGE_KINDS = (DriveJobMessage, FolderSweepMessage)
+class SongStepPayload(BaseModel):
+    """A song is due for one of the song steps: the step and the song."""
+
+    job_type: str = Field(
+        ..., description="The step: song_length, audio_check or waveform."
+    )
+    song_id: str = Field(..., description="The song that is due.")
+
+
+class SongLengthMessage(QueueMessage[SongStepPayload]):
+    """``deejaytools.song-length``: a song is due for its length."""
+
+    type: Literal["deejaytools.song-length"] = "deejaytools.song-length"
+
+
+class AudioCheckMessage(QueueMessage[SongStepPayload]):
+    """``deejaytools.audio-check``: a song is due for its audio check."""
+
+    type: Literal["deejaytools.audio-check"] = "deejaytools.audio-check"
+
+
+class WaveformMessage(QueueMessage[SongStepPayload]):
+    """``deejaytools.waveform``: a song is due for its waveform."""
+
+    type: Literal["deejaytools.waveform"] = "deejaytools.waveform"
+
+
+SongStepMessage = SongLengthMessage | AudioCheckMessage | WaveformMessage
+
+AnyMessage = DriveJobMessage | FolderSweepMessage | SongStepMessage
+
+MESSAGE_KINDS = (
+    DriveJobMessage,
+    FolderSweepMessage,
+    SongLengthMessage,
+    AudioCheckMessage,
+    WaveformMessage,
+)

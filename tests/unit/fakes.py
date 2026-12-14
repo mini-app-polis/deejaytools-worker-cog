@@ -13,9 +13,13 @@ from mini_app_polis.google.drive import DownloadedFile, ShareResult
 from mini_app_polis.google.types import DriveFile
 
 from deejaytools_worker_cog.api_client import (
+    AudioCheckClaim,
+    AudioCheckResult,
     CompletionResult,
     DriveJob,
+    SongClaim,
     SweepClaim,
+    WaveformClaim,
 )
 from deejaytools_worker_cog.drive_ops import FOLDER_MIME_TYPE
 
@@ -284,6 +288,8 @@ class FakeApi:
     sweep: Any = None
     #: A job's staged bytes, or the exception fetching them raises.
     staged: dict[str, Any] = field(default_factory=dict)
+    #: Each song step's claims, answered in order like ``claims``.
+    song_claims: dict[str, list[Any]] = field(default_factory=dict)
     raise_on: dict[str, BaseException] = field(default_factory=dict)
     calls: list[tuple[Any, ...]] = field(default_factory=list)
 
@@ -328,6 +334,41 @@ class FakeApi:
         self.calls.append(("complete_sweep", claim_id, trashed))
         self._maybe_raise("complete_sweep")
 
+    def _claim_song(self, step: str) -> Any:
+        self.calls.append(("claim_song", step))
+        queue = self.song_claims.get(step) or []
+        answer = queue.pop(0) if queue else None
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    def claim_song_length(self) -> SongClaim | None:
+        return self._claim_song("song-lengths")  # type: ignore[no-any-return]
+
+    def claim_audio_check(self) -> AudioCheckClaim | None:
+        return self._claim_song("audio-checks")  # type: ignore[no-any-return]
+
+    def claim_waveform(self) -> WaveformClaim | None:
+        return self._claim_song("waveforms")  # type: ignore[no-any-return]
+
+    def complete_song_length(self, claim_id: str, duration_ms: int) -> None:
+        self.calls.append(("complete_song", claim_id, duration_ms))
+        self._maybe_raise("complete_song")
+
+    def complete_audio_check(self, claim_id: str, result: AudioCheckResult) -> None:
+        self.calls.append(("complete_song", claim_id, result))
+        self._maybe_raise("complete_song")
+
+    def complete_waveform(
+        self, claim_id: str, peaks: list[float], rms: list[float]
+    ) -> None:
+        self.calls.append(("complete_song", claim_id, peaks, rms))
+        self._maybe_raise("complete_song")
+
+    def fail_song_step(self, step: str, claim_id: str, error: str) -> None:
+        self.calls.append(("fail_song", step, claim_id, error))
+        self._maybe_raise("fail_song")
+
     def close(self) -> None:
         self.calls.append(("close",))
 
@@ -347,3 +388,28 @@ def wav_bytes() -> bytes:
         w.setframerate(8000)
         w.writeframes(bytes(1600))
     return out.getvalue()
+
+
+def song_claim(**fields: Any) -> SongClaim:
+    """A song length's claim of song ``s1``'s file ``f1``."""
+    values: dict[str, Any] = {
+        "claim_id": "c1",
+        "lease_expires_at": 1,
+        "song_id": "s1",
+        "drive_file_id": "f1",
+    }
+    return SongClaim(**{**values, **fields})
+
+
+def audio_check_claim(**fields: Any) -> AudioCheckClaim:
+    """An audio check's claim of song ``s1``'s file ``f1``, two points."""
+    return AudioCheckClaim(
+        **{**song_claim().model_dump(), "extension": None, "peaks": 2, **fields}
+    )
+
+
+def waveform_claim(**fields: Any) -> WaveformClaim:
+    """A waveform's claim of song ``s1``'s file ``f1``, two points."""
+    return WaveformClaim(
+        **{**song_claim().model_dump(), "suffix": ".mp3", "peaks": 2, **fields}
+    )

@@ -3,7 +3,7 @@
 ## Where this cog fits
 
 ```
-api-deejaytools ── adds a Drive job of a worker kind / sweep is due, switch on
+api-deejaytools ── adds a Drive job of a worker kind / sweep or a song step is due, switch on
       │  SQS message (deejaytools-worker-jobs.fifo, one message group)
       ▼
 deejaytools-worker-cog (Lambda, reserved concurrency 1)
@@ -115,10 +115,48 @@ job is the API's row, and a send that failed leaves it for the next claim.
    On a Drive error the claim is released with the count so far and the
    message comes back; the next sweep picks up where this one stopped.
 
-**Either route** answering `409 NOT_HANDED_TO_WORKER` means the switch is
+**`deejaytools.song-length`**, **`deejaytools.audio-check`**,
+**`deejaytools.waveform`** (`payload` `{job_type, song_id}`; `job_type`
+`song_length`, `audio_check` or `waveform`): the step's claim loop, under
+`/v1/worker/song-lengths`, `/v1/worker/audio-checks` or
+`/v1/worker/waveforms`. The song named only woke the worker.
+
+1. `POST /v1/worker/<step>/claim` → `{claim}` with `claim_id`, `song_id`
+   and `drive_file_id`, or `{claim: null}` (the run ends). An audio check's
+   claim adds `extension` (null: read it from the bytes, as the API's
+   upload does) and `peaks`, a waveform's `suffix` and `peaks`.
+2. Download `drive_file_id` and measure it as the API's scheduler step does
+   (`audio.py`, ported from the API's `services/song_lengths.py` and
+   `services/audio_checks.py`):
+   - song length: the file's headers, read by mutagen (no decode).
+   - audio check: the file, written as `song.<extension>`, is probed and
+     then measured by one `ffmpeg` pass of `ebur128=peak=true` over its
+     first audio stream, whose second output writes 8 kHz mono PCM for
+     `peaks` waveform points (each stretch's peak and RMS level, 0 to 1).
+     The API probes with `ffprobe`; the Lambda's FFmpeg layer has no
+     `ffprobe`, so the worker reads the same codec, container, sample
+     rate, bit depth, channels, bitrate and duration from the input summary
+     `ffmpeg -i` prints. The bitrate comes out in whole kb/s (truncated) and
+     the duration in hundredths of a second; the rest are ffprobe's values.
+   - waveform: the file, written as `song<suffix>`, decoded once to the
+     same PCM, with no loudness filter.
+3. `POST /v1/worker/<step>/{claim_id}/complete`: a length with
+   `{duration_ms}`; an audio check with every measurement (null where not
+   measured), `extension`, and `error` when FFmpeg could not measure the
+   file, as the API stores a check whose measuring failed; a waveform with
+   `{waveform_peaks, waveform_rms}`. The API records it with the step's
+   own code (and, for an audio check, adds SH Labs' AI detection inside the
+   request, so that one call may take minutes).
+   `POST /v1/worker/<step>/{claim_id}/fail` with `{error}` when the file
+   cannot be downloaded, a length cannot be read from its headers, or a
+   waveform cannot be decoded: the API stamps the song as tried, and tries
+   it again a day later.
+4. Back to 1, until no song is due or less than a minute is left.
+
+**Any route** answering `409 NOT_HANDED_TO_WORKER` means the switch is
 off: the run logs it and ends without failing. `409 LEASE_LOST` means the
-claim ran out and someone else holds the job or sweep (also when a build
-fetches its staged bytes): it is skipped.
+claim ran out and someone else holds the job, sweep or song (also when a
+build fetches its staged bytes): it is skipped.
 Any other error answer fails the message, which comes back and, after
 three receives, dead-letters.
 

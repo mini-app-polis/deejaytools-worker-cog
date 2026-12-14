@@ -8,8 +8,9 @@ work, and reports the outcome. Claims, leases and retries stay in the API.
 
 ## What this cog does
 
-Two things, each handed over by its own switch in api-deejaytools
-(`WORKER_DRIVE_JOBS`, `WORKER_FOLDER_SWEEP`); with a switch off the API runs
+Three kinds of work, each handed over by its own switch in api-deejaytools
+(`WORKER_DRIVE_JOBS`, `WORKER_FOLDER_SWEEP`, `WORKER_SONG_LENGTHS`,
+`WORKER_AUDIO_CHECKS`, `WORKER_WAVEFORMS`); with a switch off the API runs
 that work itself, as before:
 
 - **Drive jobs of the kinds `copy`, `rename`, `move`, `trash`,
@@ -32,10 +33,18 @@ that work itself, as before:
 - **The deleted-event folder sweep.** It claims the sweep, lists the event
   folders `<root>/<season>/Events/<event>/`, and trashes those no event
   maps to and that hold no file, up to the limit the claim gives.
+- **Song lengths, audio checks and the waveform backfill.** It claims one
+  due song at a time, downloads its file, and measures it as the API's
+  scheduler would: its length from the headers (mutagen), its audio check
+  with FFmpeg (format and stream, then one `ebur128` pass for loudness and
+  true peak that also draws the waveform), or its waveform alone. It
+  completes the song with what it measured, and the API records it (adding
+  SH Labs' AI detection to an audio check). Whether a check meets the
+  music standard is the API's to judge.
 
-Nothing else yet: song builds, the other Drive job kinds, song lengths,
-audio checks and the waveform backfill move here later, each in its own
-change ([ADR-0001](docs/decisions/ADR-0001-worker-contract-and-scope.md)).
+Nothing else yet: song builds and the other Drive job kinds move here
+later, each in its own change
+([ADR-0001](docs/decisions/ADR-0001-worker-contract-and-scope.md)).
 
 ## Inputs
 
@@ -45,6 +54,7 @@ One SQS message per run, sent by api-deejaytools:
 |---|---|---|
 | `deejaytools.drive-job` (version 1) | `{job_type, job_id}`, `job_type` one of the Drive job kinds above | The claim loop: every due job of the worker's kinds |
 | `deejaytools.folder-sweep` (version 1) | `{job_type: "folder_sweep"}` | The folder sweep |
+| `deejaytools.song-length`, `deejaytools.audio-check`, `deejaytools.waveform` (version 1) | `{job_type, song_id}` | That step's claim loop: every due song |
 
 Any other type, version or job kind is an unprocessable message: it
 dead-letters. See [docs/PIPELINE.md](docs/PIPELINE.md).
@@ -57,8 +67,9 @@ dead-letters. See [docs/PIPELINE.md](docs/PIPELINE.md).
   `<root>/<season>/Events/<event>/FX/`; files moved to `_deprecated`
   (or trashed), empty event folders trashed, and reader permissions on event
   folders and song files given and removed in deejaytools' Drive tree.
-- Each job's outcome posted to api-deejaytools (`complete`, `fail`), and the
-  sweep's count of trashed folders.
+- Each job's outcome posted to api-deejaytools (`complete`, `fail`), the
+  sweep's count of trashed folders, and each song's length, audio-check
+  measurements or waveform.
 - One run report per message, logged (not posted: run reports go to
   api-kaianolevine-com, and this worker holds no key for it).
 
@@ -68,7 +79,8 @@ Every name and what it does is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md)
 `.env.example` lists them. In short: `KAIANO_API_BASE_URL` (api-deejaytools'
 URL, the name infra gives every worker for the API it calls back to),
 `DEEJAYTOOLS_WORKER_COG_API_KEY`, `GOOGLE_CREDENTIALS_JSON`,
-`GOOGLE_DRIVE_PARENT_FOLDER_ID`, and optionally `LOGGING_LEVEL` and
+`GOOGLE_DRIVE_PARENT_FOLDER_ID`, and optionally `FFMPEG_PATH` (defaults to
+the Lambda layer's `/opt/bin/ffmpeg`), `LOGGING_LEVEL` and
 `SENTRY_DSN_COGS`.
 
 ## Running locally with uv (DOC-013)
@@ -106,7 +118,10 @@ uv run mypy src
   Drive and a fake API. No network, no Drive.
 - `tests/integration`: the Lambda handler end to end, with its real wiring:
   an SQS event in, the real client's requests answered by a respx router,
-  and the in-memory Drive. No network, no Drive.
+  and the in-memory Drive. No network, no Drive. The audio-check and
+  waveform tests run the host's `ffmpeg` on a short generated tone, and
+  compare the probe with `ffprobe`; each is skipped where it is not
+  installed.
 - `tests/contract`: the consumer side of api-deejaytools' worker contract.
   `tests/contract/fixtures/worker_contract.json` is a copy of
   api-deejaytools' `tests/fixtures/worker_contract.json`; every pinned
@@ -133,8 +148,10 @@ edited by hand.
 
 [miniapppolis-common-utils](https://github.com/mini-app-polis/common-python-utils)
 with the `google` extra (Drive through `DriveFacade`, the Lambda worker
-helpers, settings, logging, Sentry), httpx for api-deejaytools, pydantic for
-its messages and answers.
+helpers, settings, logging, Sentry) and the `mp3` extra (the FX tagger, and
+mutagen for song lengths), httpx for api-deejaytools, pydantic for its
+messages and answers. FFmpeg (not a Python dependency) for the audio checks
+and waveforms: on Lambda, infra's FFmpeg layer.
 
 ## License
 

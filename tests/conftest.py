@@ -20,5 +20,6 @@ def _pinned_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "SSM_PARAMETERS",
         "SSM_OPTIONAL_PARAMETERS",
         "KAIANO_API_BASE_URL_DEV",
+        "FFMPEG_PATH",
     ):
         monkeypatch.delenv(name, raising=False)
