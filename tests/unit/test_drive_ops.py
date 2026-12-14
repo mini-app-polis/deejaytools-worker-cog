@@ -288,3 +288,121 @@ def test_drives_refusals_are_read_from_its_reasons_or_message(
 ) -> None:
     assert drive_ops.is_refused_recipient(error) is refused
     assert drive_ops.is_unauthorized_child(error) is unauthorized
+
+
+# -- FX ---------------------------------------------------------------------
+
+
+def _upload_original(drive: FakeDrive, *, test_file: bool = False) -> str:
+    return drive_ops.upload_fx_original(
+        drive,
+        "root",
+        b"audio",
+        filename="horn.mp3",
+        mime_type="audio/mpeg",
+        fx_song_id="fx1",
+        test_file=test_file,
+    )
+
+
+def test_an_fx_original_is_uploaded_tagged_to_originals_and_a_rerun_reuses_it() -> None:
+    drive = FakeDrive()
+    file_id = _upload_original(drive)
+    node, originals = drive.nodes[file_id], drive.path("FX", "_originals")
+    assert node.parents == {originals}
+    assert (node.name, node.content, node.mime_type) == (
+        "horn.mp3",
+        b"audio",
+        "audio/mpeg",
+    )
+    assert node.app_properties == {drive_ops.FX_SONG_APP_PROPERTY: "fx1"}
+    resumable = True
+    upload = ("upload_bytes", (originals, "horn.mp3", "audio/mpeg", resumable))
+    assert upload in drive.calls
+    assert _upload_original(drive) == file_id
+    assert sum(1 for name, _ in drive.calls if name == "upload_bytes") == 1
+
+
+def test_an_fx_file_made_outside_production_is_tagged_as_a_test_file() -> None:
+    drive = FakeDrive()
+    file_id = _upload_original(drive, test_file=True)
+    assert drive.nodes[file_id].app_properties == {
+        drive_ops.FX_SONG_APP_PROPERTY: "fx1",
+        drive_ops.TEST_FILE_APP_PROPERTY: "1",
+    }
+
+
+def test_an_upload_without_a_file_id_raises() -> None:
+    drive = FakeDrive()
+    drive.upload_bytes = lambda **_: ""  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="did not return a file id"):
+        _upload_original(drive)
+
+
+@pytest.mark.parametrize(
+    ("event_only", "folders"), [(False, ("FX",)), (True, ("FX", "_event_only"))]
+)
+def test_a_tagged_fx_file_goes_in_the_pool_or_its_event_only_folder(
+    event_only: bool, folders: tuple[str, ...]
+) -> None:
+    drive = FakeDrive()
+
+    def upload() -> str:
+        return drive_ops.upload_fx_tagged(
+            drive,
+            "root",
+            b"tagged",
+            tag="fx1:abc",
+            filename="Air Horn.mp3",
+            mime_type="audio/mpeg",
+            event_only=event_only,
+            test_file=False,
+        )
+
+    file_id = upload()
+    node = drive.nodes[file_id]
+    assert node.parents == {drive.path(*folders)}
+    assert node.app_properties == {drive_ops.FX_TAGGED_APP_PROPERTY: "fx1:abc"}
+    assert upload() == file_id
+
+
+def test_download_file_reads_the_files_bytes() -> None:
+    drive = FakeDrive()
+    drive.add("root", "a.mp3", folder=False, id="f1", content=b"abc")
+    assert drive_ops.download_file(drive, "f1") == b"abc"
+
+
+@pytest.mark.parametrize(
+    ("subcategory", "folders"),
+    [
+        (None, ("2026", "Events", "Swing-Fling", "FX", "Walk-on")),
+        ("Judge", ("2026", "Events", "Swing-Fling", "FX", "Walk-on", "Judge")),
+    ],
+)
+def test_an_event_fx_copy_lands_in_its_category_and_a_rerun_reuses_it(
+    subcategory: str | None, folders: tuple[str, ...]
+) -> None:
+    drive = FakeDrive()
+    drive.add("root", "Air Horn.mp3", folder=False, id="tagged")
+
+    def place() -> drive_ops.EventCopy:
+        return drive_ops.copy_fx_to_event_folder(
+            drive,
+            "root",
+            "tagged",
+            tag="efx1:tagged",
+            filename="Air Horn.mp3",
+            season_year="2026",
+            event_name="Swing/Fling",
+            category="Walk-on",
+            subcategory=subcategory,
+            test_file=False,
+        )
+
+    first = place()
+    assert first.folder_id == drive.path(*folders) and not first.reused
+    assert drive.nodes[first.file_id].app_properties == {
+        drive_ops.EVENT_FX_APP_PROPERTY: "efx1:tagged"
+    }
+    again = place()
+    assert (again.file_id, again.reused) == (first.file_id, True)

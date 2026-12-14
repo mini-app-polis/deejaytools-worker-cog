@@ -23,11 +23,18 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from pydantic import BaseModel
 
 from deejaytools_worker_cog import config, jobs, worker
 from deejaytools_worker_cog.api_client import (
     CompletionResult,
     CopyResult,
+    EventFxContext,
+    EventFxResult,
+    FxOriginalResult,
+    FxSongContext,
+    FxTaggedResult,
+    JobContext,
     LeaseLost,
     MoveSharesResult,
     NotHandedToWorker,
@@ -49,6 +56,7 @@ PROVIDER_COPY = (
 
 JOB_ID = "job-1"
 CLAIM_ID = "claim-1"
+STAGED = b"ID3 staged bytes"
 _TYPES: dict[str, type] = {"string": str, "integer": int, "boolean": bool}
 _EXAMPLES: dict[str, Any] = {"string": "s", "integer": 1, "boolean": False}
 
@@ -98,6 +106,12 @@ def _result(body: dict[str, Any]) -> CompletionResult | None:
     result = body["result"]
     if "moved" in result:
         return MoveSharesResult.model_validate(result)
+    if "original_file_id" in result:
+        return FxOriginalResult.model_validate(result)
+    if "tagged_with" in result:
+        return FxTaggedResult.model_validate(result)
+    if "source_file_id" in result:
+        return EventFxResult.model_validate(result)
     if "folder_id" in result:
         return ShareFolderResult.model_validate(result)
     return CopyResult.model_validate(result)
@@ -107,6 +121,7 @@ def _calls(body: dict[str, Any]) -> dict[str, Callable[[WorkerApi], Any]]:
     """Each contract path, and the client call that reaches it."""
     return {
         "/v1/worker/drive-jobs/claim": lambda api: api.claim_drive_job(),
+        "/v1/worker/drive-jobs/{job_id}/staged": lambda api: api.staged_bytes(JOB_ID),
         "/v1/worker/drive-jobs/{job_id}/complete": lambda api: api.complete_drive_job(
             JOB_ID, _result(body)
         ),
@@ -135,6 +150,12 @@ def _play(interaction: dict[str, Any]) -> tuple[list[httpx.Request], Any]:
         seen.append(request)
         if "error" in interaction:
             body = {"error": {"code": interaction["error"], "message": "m"}}
+        elif "content_type" in interaction:
+            return httpx.Response(
+                interaction["status"],
+                content=STAGED,
+                headers={"content-type": interaction["content_type"]},
+            )
         else:
             body = {"data": example(interaction["data"]), "meta": {"version": "v1"}}
         return httpx.Response(interaction["status"], json=body)
@@ -204,6 +225,8 @@ def test_the_claims_are_read_into_what_the_flows_use() -> None:
     assert none is None
     _, claim = _play(by_name["claim the folder sweep"])
     assert claim.claim_id == "s" and claim.limit == 1 and claim.keeps("s", "s")
+    _, staged = _play(by_name["fetch a build_fx_song job's staged bytes"])
+    assert staged == STAGED
 
 
 _CONTEXT_CLAIMS = [
@@ -219,8 +242,24 @@ def test_each_kinds_context_is_read_whole(interaction: dict[str, Any]) -> None:
     _, job = _play(interaction)
     assert job.kind == kind and job.context is not None
     pinned = interaction["data"]["job"]["context"]
-    assert isinstance(job.context, ShareContext) == ("submission_id" not in pinned)
-    assert job.context.model_dump(exclude_none=True) == example(pinned)
+    context = job.context
+    assert type(context) is _CONTEXT_MODELS[_context_key(pinned)]
+    assert context.model_dump(exclude_none=True) == example(pinned)
+
+
+#: The field that tells each kind group's context apart, and its model.
+_CONTEXT_MODELS: dict[str, type[BaseModel]] = {
+    "submission_id": JobContext,
+    "email": ShareContext,
+    "fx_song_id": FxSongContext,
+    "event_fx_id": EventFxContext,
+}
+
+
+def _context_key(pinned: dict[str, Any]) -> str:
+    keys = [key for key in _CONTEXT_MODELS if key in pinned]
+    assert len(keys) == 1, pinned
+    return keys[0]
 
 
 def test_every_kind_with_a_context_has_its_claim_pinned() -> None:

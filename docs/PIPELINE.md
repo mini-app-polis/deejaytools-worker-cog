@@ -21,7 +21,7 @@ job is the API's row, and a send that failed leaves it for the next claim.
 
 **`deejaytools.drive-job`** (`payload.job_type` one of `copy`, `rename`,
 `move`, `trash`, `share_event_folder`, `unshare_event_folder`, `share_song`,
-`move_user_shares`):
+`move_user_shares`, `build_fx_song`, `retag_fx_song`, `place_event_fx`):
 
 1. `POST /v1/worker/drive-jobs/claim` → `{job}` or `{job: null}`.
    `{job: null}` ends the run. Every kind but `trash` carries a `context`:
@@ -54,6 +54,31 @@ job is the API's row, and a send that failed leaves it for the next claim.
      `email` (best effort) and `previous_email`'s reader permissions on it
      removed.
 
+   The FX kinds keep the API's FX layout: the pool's tagged files in
+   `<root>/FX/` (`FX/_event_only/` for a song uploaded for one event), the
+   untouched uploads in `<root>/FX/_originals/`, and each event's copies in
+   `<root>/<season_year>/Events/<event_name>/FX/<category>[/<subcategory>]`.
+   Each new file carries a Drive tag (an appProperty) a rerun finds it by
+   first, so a retry never makes a second file; outside production each is
+   also tagged as a test file.
+   - `build_fx_song`: `GET /v1/worker/drive-jobs/{id}/staged` returns the
+     bytes the upload staged (`application/octet-stream`); they are stored
+     as they arrived in `FX/_originals` as `filename` (`mime_type`), tagged
+     `deejaytools_fx_song_id=<fx_song_id>`. Nothing staged any more (the
+     API's `404`: the song was removed meanwhile) fails the job, and the
+     API's next claim finds nothing to do.
+   - `retag_fx_song`: `source_file_id` (the original) is downloaded and
+     tagged with common-python-utils' `AudioTagger` (`mini_app_polis.mp3`):
+     `tags.title`, `tags.artist`, `tags.genre` (`_FX_`), and a comment with
+     the title, artist and album the original carries
+     (`title=…,artist=…,album=…`); MP3 is saved as ID3v2.3. A file it
+     cannot tag is stored untagged, as the API's tagger does. The result
+     goes in the pool as `filename`, tagged `deejaytools_fx_tagged=<tag>`.
+   - `place_event_fx`: `source_file_id` (the tagged file) is copied into
+     the event's folder for its category (`subcategory` `""` is the
+     category folder), as `filename`, tagged
+     `deejaytools_event_fx_copy=<tag>`.
+
    Clerk test addresses (`+clerk_test@`) are never shared with. A Drive
    error during `copy`, `move` or making a shared folder drops the folder
    cache, so the retry looks the folders up again.
@@ -61,8 +86,13 @@ job is the API's row, and a send that failed leaves it for the next claim.
    `copy` with `{result: {file_id, reused}}`, a `share_event_folder` with
    `{result: {folder_id}}`, a `move_user_shares` with `{result: {moved}}`,
    one entry per folder and song file (`kind` `folder` or `song_file`,
-   `file_id`, `removed` and, for a song file, `shared`); the others with no
-   body. On an error, `POST /v1/worker/drive-jobs/{id}/fail` with
+   `file_id`, `removed` and, for a song file, `shared`); a `build_fx_song`
+   with `{result: {original_file_id}}`, a `retag_fx_song` with
+   `{result: {file_id, tagged_with, replaces}}` (the claim's `tagged_with`
+   and `replaces`), a `place_event_fx` with
+   `{result: {file_id, folder_id, source_file_id}}` (the claim's
+   `source_file_id`); the others with no body. A file the API cannot
+   record (it lost a race) is queued by the API for trashing. On an error, `POST /v1/worker/drive-jobs/{id}/fail` with
    `{error, refused}`. Drive's refusals of a `share_event_folder`
    (`invalidSharingRequest`, `appNotAuthorizedToChild`, an address Drive
    cannot share with) are `refused: true`, which fails the job at once, as
@@ -87,7 +117,8 @@ job is the API's row, and a send that failed leaves it for the next claim.
 
 **Either route** answering `409 NOT_HANDED_TO_WORKER` means the switch is
 off: the run logs it and ends without failing. `409 LEASE_LOST` means the
-claim ran out and someone else holds the job or sweep: it is skipped.
+claim ran out and someone else holds the job or sweep (also when a build
+fetches its staged bytes): it is skipped.
 Any other error answer fails the message, which comes back and, after
 three receives, dead-letters.
 

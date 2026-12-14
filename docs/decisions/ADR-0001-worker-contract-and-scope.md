@@ -18,11 +18,14 @@ folder sweep, the two that make Drive calls and write nothing else.
 ## Decision
 
 - **Scope.** This worker runs the `copy`, `rename`, `move`, `trash`,
-  `share_event_folder`, `unshare_event_folder`, `share_song` and
-  `move_user_shares` Drive jobs and the folder sweep, and nothing else.
+  `share_event_folder`, `unshare_event_folder`, `share_song`,
+  `move_user_shares`, `build_fx_song`, `retag_fx_song` and
+  `place_event_fx` Drive jobs and the folder sweep, and nothing else.
   (The others joined after `trash`: their claim carries a `context` with
   what the API's runner would pass to Drive, and a `copy`,
-  `share_event_folder` or `move_user_shares` is completed with its result.)
+  `share_event_folder`, `move_user_shares` or FX job is completed with its
+  result. A `build_fx_song` fetches the bytes its upload staged through the
+  API.)
   Each further job type joins in its own change, together with the API's
   `WORKER_KINDS` and its contract.
 - **The contract is api-deejaytools'.** `tests/contract/fixtures/
@@ -35,9 +38,13 @@ folder sweep, the two that make Drive calls and write nothing else.
   `deejaytools.folder-sweep` message runs the sweep. An unknown type,
   version or job kind is unprocessable and dead-letters.
 - **Mirror the API's runners.** The Drive work is the API's own (its
-  `services/drive.py` and the share runners in
-  `services/drive_jobs/share_jobs.py`), through the fleet's `DriveFacade`,
-  so a job runs the same whichever side runs it. Drive's refusals of a
+  `services/drive.py`, the share runners in
+  `services/drive_jobs/share_jobs.py` and the FX runners in
+  `services/drive_jobs/fx_jobs.py`), through the fleet's `DriveFacade`,
+  so a job runs the same whichever side runs it. An FX file's tags are
+  written with common-python-utils' `AudioTagger` (the `mp3` extra), never
+  a copy of the API's tagger: the same fields and comment, though not the
+  same bytes. Drive's refusals of a
   share, which the API's runner refuses, are reported `refused` and fail at
   once; every other failure is reported unrefused, and the API retries it
   with its backoff and attempt limit.
