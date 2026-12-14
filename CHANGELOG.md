@@ -1,3 +1,10 @@
+## [1.2.1](https://github.com/mini-app-polis/deejaytools-worker-cog/compare/v1.2.0...v1.2.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* clear the worker's conformance findings (retry note, dedup ADR, integration tests, field docs) ([afc5df3](https://github.com/mini-app-polis/deejaytools-worker-cog/commit/afc5df364edb1c234a9ad94c86dbd0a7eda01266))
+
 # [1.2.0](https://github.com/mini-app-polis/deejaytools-worker-cog/compare/v1.1.0...v1.2.0) (2026-12-14)
 
 
