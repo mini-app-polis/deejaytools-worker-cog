@@ -5,8 +5,8 @@ tests/fixtures/worker_contract.json, which pins what this worker relies on:
 the messages that wake it and the ``/v1/worker`` routes it calls.
 api-deejaytools' own tests hold the API to that file; these hold this
 worker's client and message parsing to it. Every interaction is played
-against the real client through an httpx.MockTransport that answers with
-the contract's shapes, and checks the request the client sent.
+against the real client through a respx router that answers with the
+contract's shapes, and checks the request the client sent.
 
 A change to the contract is made in both repositories. When the two
 checkouts sit side by side (a developer's machine),
@@ -22,11 +22,17 @@ from typing import Any
 
 import httpx
 import pytest
+import respx
 
 from deejaytools_worker_cog import config, jobs, worker
 from deejaytools_worker_cog.api_client import (
+    CompletionResult,
+    CopyResult,
     LeaseLost,
+    MoveSharesResult,
     NotHandedToWorker,
+    ShareContext,
+    ShareFolderResult,
     WorkerApi,
     WorkerApiError,
 )
@@ -85,12 +91,24 @@ def mismatches(value: Any, shape: Any, at: str = "$") -> list[str]:
     return [] if value == shape else [f"{at}: {value!r} is not {shape!r}"]
 
 
+def _result(body: dict[str, Any]) -> CompletionResult | None:
+    """A pinned completion's result, read as the model the flows build."""
+    if "result" not in body:
+        return None
+    result = body["result"]
+    if "moved" in result:
+        return MoveSharesResult.model_validate(result)
+    if "folder_id" in result:
+        return ShareFolderResult.model_validate(result)
+    return CopyResult.model_validate(result)
+
+
 def _calls(body: dict[str, Any]) -> dict[str, Callable[[WorkerApi], Any]]:
     """Each contract path, and the client call that reaches it."""
     return {
         "/v1/worker/drive-jobs/claim": lambda api: api.claim_drive_job(),
         "/v1/worker/drive-jobs/{job_id}/complete": lambda api: api.complete_drive_job(
-            JOB_ID
+            JOB_ID, _result(body)
         ),
         "/v1/worker/drive-jobs/{job_id}/fail": lambda api: api.fail_drive_job(
             JOB_ID, body.get("error", "e"), refused=body.get("refused", False)
@@ -121,10 +139,12 @@ def _play(interaction: dict[str, Any]) -> tuple[list[httpx.Request], Any]:
             body = {"data": example(interaction["data"]), "meta": {"version": "v1"}}
         return httpx.Response(interaction["status"], json=body)
 
+    router = respx.Router(assert_all_called=False)
+    router.route().mock(side_effect=handler)
     api = WorkerApi(
         "https://api.example",
         "the-key",
-        transport=httpx.MockTransport(handler),
+        transport=httpx.MockTransport(router.handler),
         sleep=lambda *_: None,
     )
     call = _calls(interaction.get("body", {}))[interaction["path"]]
@@ -150,7 +170,7 @@ def test_the_client_makes_each_pinned_interaction(interaction: dict[str, Any]) -
     if "body" in interaction:
         sent = json.loads(request.content)
         assert sent == interaction["body"]
-        assert mismatches(sent, example_shape(interaction["body"])) == []
+        assert example_shape(sent) == example_shape(interaction["body"])
     else:
         assert request.content == b""
 
@@ -165,10 +185,15 @@ def test_the_client_makes_each_pinned_interaction(interaction: dict[str, Any]) -
         assert not isinstance(outcome, Exception)
 
 
-def example_shape(body: dict[str, Any]) -> dict[str, Any]:
-    """The shape of a pinned request body: each value's type."""
-    names = {str: "string", bool: "boolean", int: "integer"}
-    return {k: names[type(v)] for k, v in body.items()}
+def example_shape(body: Any) -> Any:
+    """The shape of a pinned request body: each value's type, and a list's
+    item by item (its items need not share a shape: a folder's moved share
+    has no ``shared``)."""
+    if isinstance(body, dict):
+        return {k: example_shape(v) for k, v in body.items()}
+    if isinstance(body, list):
+        return [example_shape(v) for v in body]
+    return {str: "string", bool: "boolean", int: "integer"}[type(body)]
 
 
 def test_the_claims_are_read_into_what_the_flows_use() -> None:
@@ -179,6 +204,28 @@ def test_the_claims_are_read_into_what_the_flows_use() -> None:
     assert none is None
     _, claim = _play(by_name["claim the folder sweep"])
     assert claim.claim_id == "s" and claim.limit == 1 and claim.keeps("s", "s")
+
+
+_CONTEXT_CLAIMS = [
+    i
+    for i in CONTRACT["interactions"]
+    if "context" in ((i.get("data") or {}).get("job") or {})
+]
+
+
+@pytest.mark.parametrize("interaction", _CONTEXT_CLAIMS, ids=lambda i: i["name"])
+def test_each_kinds_context_is_read_whole(interaction: dict[str, Any]) -> None:
+    kind = interaction["data"]["job"]["kind"]
+    _, job = _play(interaction)
+    assert job.kind == kind and job.context is not None
+    pinned = interaction["data"]["job"]["context"]
+    assert isinstance(job.context, ShareContext) == ("submission_id" not in pinned)
+    assert job.context.model_dump(exclude_none=True) == example(pinned)
+
+
+def test_every_kind_with_a_context_has_its_claim_pinned() -> None:
+    kinds = {i["data"]["job"]["kind"] for i in _CONTEXT_CLAIMS}
+    assert kinds == jobs.DRIVE_JOB_KINDS - {"trash"}
 
 
 def test_every_route_the_client_calls_is_pinned() -> None:

@@ -7,9 +7,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from mini_app_polis.google.drive import ShareResult
 from mini_app_polis.google.types import DriveFile
 
-from deejaytools_worker_cog.api_client import DriveJob, SweepClaim
+from deejaytools_worker_cog.api_client import (
+    CompletionResult,
+    DriveJob,
+    SweepClaim,
+)
 from deejaytools_worker_cog.drive_ops import FOLDER_MIME_TYPE
 
 FILE_MIME_TYPE = "audio/mpeg"
@@ -21,13 +26,17 @@ class Node:
     mime_type: str
     parents: set[str]
     trashed: bool = False
+    app_properties: dict[str, str] = field(default_factory=dict)
+    #: (address, role) of each user permission on it.
+    permissions: list[tuple[str, str]] = field(default_factory=list)
 
 
 class FakeDrive:
     """The parts of DriveFacade the worker calls, over an in-memory tree.
 
     ``fail`` maps a method name to the exception it raises, optionally after
-    ``fail_after[name]`` calls that succeed.
+    ``fail_after[name]`` calls that succeed. ``refuse`` maps an address to
+    the exception ``share_with_readers`` reports for it in ``failed``.
     """
 
     def __init__(self) -> None:
@@ -35,16 +44,23 @@ class FakeDrive:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.fail: dict[str, BaseException] = {}
         self.fail_after: dict[str, int] = {}
+        self.refuse: dict[str, Exception] = {}
         self._ids = itertools.count(1)
 
     # -- building the tree --------------------------------------------------
 
     def add(
-        self, parent: str, name: str, *, folder: bool = True, id: str | None = None
+        self,
+        parent: str,
+        name: str,
+        *,
+        folder: bool = True,
+        id: str | None = None,
+        app_properties: dict[str, str] | None = None,
     ) -> str:
         node_id = id or f"{name}-{next(self._ids)}"
         mime = FOLDER_MIME_TYPE if folder else FILE_MIME_TYPE
-        self.nodes[node_id] = Node(name, mime, {parent})
+        self.nodes[node_id] = Node(name, mime, {parent}, False, app_properties or {})
         return node_id
 
     def path(self, *names: str) -> str:
@@ -111,6 +127,76 @@ class FakeDrive:
             {new_parent_id} if remove_from_parents else {*node.parents, new_parent_id}
         )
 
+    def get_file_name(self, file_id: str) -> str:
+        self._record("get_file_name", file_id)
+        return self.nodes[file_id].name
+
+    def rename_file(self, file_id: str, new_name: str) -> None:
+        self._record("rename_file", file_id, new_name)
+        self.nodes[file_id].name = new_name
+
+    def find_files_by_app_property(
+        self, parent_folder_id: str, *, key: str, value: str
+    ) -> list[str]:
+        self._record("find_files_by_app_property", parent_folder_id, key, value)
+        return [
+            i
+            for i, n in self._children(parent_folder_id)
+            if n.app_properties.get(key) == value
+        ]
+
+    def copy_file(
+        self,
+        file_id: str,
+        *,
+        parent_folder_id: str | None = None,
+        name: str | None = None,
+        app_properties: dict[str, str] | None = None,
+    ) -> str:
+        self._record("copy_file", file_id, parent_folder_id, name)
+        source = self.nodes[file_id]
+        return self.add(
+            parent_folder_id or "root",
+            name or source.name,
+            folder=False,
+            app_properties=dict(app_properties or {}),
+        )
+
+    def share_with_readers(
+        self, file_id: str, emails: Iterable[str | None]
+    ) -> ShareResult:
+        """As the facade: addresses trimmed, lowercased and de-duplicated,
+        anything without an ``@`` and a dot after it dropped."""
+        cleaned: list[str] = []
+        for raw in emails:
+            email = (raw or "").strip().lower()
+            if "@" in email and "." in email.split("@")[-1] and email not in cleaned:
+                cleaned.append(email)
+        self._record("share_with_readers", file_id, tuple(cleaned))
+        result = ShareResult(shared=[], failed=[])
+        for email in cleaned:
+            if email in self.refuse:
+                result.failed.append((email, self.refuse[email]))
+                continue
+            self.nodes[file_id].permissions.append((email, "reader"))
+            result.shared.append(email)
+        return result
+
+    def remove_permission(
+        self, file_id: str, email: str, *, role: str | None = None
+    ) -> int:
+        self._record("remove_permission", file_id, email, role)
+        node = self.nodes[file_id]
+        wanted = email.strip().lower()
+        kept = [
+            (e, r)
+            for e, r in node.permissions
+            if not (e == wanted and (role is None or r == role))
+        ]
+        removed = len(node.permissions) - len(kept)
+        node.permissions = kept
+        return removed
+
 
 def job(
     id: str = "job-1",
@@ -118,10 +204,29 @@ def job(
     kind: str = "trash",
     file_id: str | None = "file-1",
     attempts: int = 0,
+    context: dict[str, Any] | None = None,
 ) -> DriveJob:
-    return DriveJob(
-        id=id, kind=kind, file_id=file_id, attempts=attempts, lease_expires_at=1
+    """A claimed job; ``context`` is read as the client reads a claim's."""
+    return DriveJob.model_validate(
+        {
+            "id": id,
+            "kind": kind,
+            "file_id": file_id,
+            "attempts": attempts,
+            "lease_expires_at": 1,
+            "context": context,
+        }
     )
+
+
+def destination(**overrides: str) -> dict[str, str]:
+    """A copy or move job's destination, as the claim's context has it."""
+    return {
+        "season_year": "2026",
+        "event_name": "Swing Fling",
+        "division": "Novice",
+        "subfolder": "",
+    } | overrides
 
 
 def sweep_claim(*, limit: int = 3, keep: Iterable[tuple[str, str]] = ()) -> SweepClaim:
@@ -155,8 +260,12 @@ class FakeApi:
             raise answer
         return answer
 
-    def complete_drive_job(self, job_id: str) -> None:
-        self.calls.append(("complete", job_id))
+    def complete_drive_job(
+        self, job_id: str, result: CompletionResult | None = None
+    ) -> None:
+        self.calls.append(
+            ("complete", job_id) if result is None else ("complete", job_id, result)
+        )
         self._maybe_raise("complete")
 
     def fail_drive_job(self, job_id: str, error: str, *, refused: bool) -> None:

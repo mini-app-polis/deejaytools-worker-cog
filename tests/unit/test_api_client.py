@@ -1,5 +1,6 @@
 """The api-deejaytools client: auth, envelopes, error codes and retries.
-No network: every answer comes from an httpx.MockTransport."""
+No network: every answer comes from a respx router, mounted as the
+client's transport."""
 
 from __future__ import annotations
 
@@ -8,13 +9,20 @@ from typing import Any
 
 import httpx
 import pytest
+import respx
 
 from deejaytools_worker_cog import config
 from deejaytools_worker_cog.api_client import (
     ATTEMPTS,
     ERROR_TEXT_LIMIT,
+    CopyResult,
+    JobContext,
     LeaseLost,
+    MovedShare,
+    MoveSharesResult,
     NotHandedToWorker,
+    ShareContext,
+    ShareFolderResult,
     SweepClaim,
     WorkerApi,
     WorkerApiError,
@@ -36,10 +44,12 @@ def _api(
         status, body = answer
         return httpx.Response(status, json=body)
 
+    router = respx.Router(assert_all_called=False)
+    router.route().mock(side_effect=handler)
     api = WorkerApi(
         "https://api.example/",
         "worker-key",
-        transport=httpx.MockTransport(handler),
+        transport=httpx.MockTransport(router.handler),
         sleep=sleeps.append,
     )
     return api, sleeps
@@ -71,6 +81,91 @@ def test_claim_sends_the_named_key_and_reads_the_job() -> None:
     assert seen[0].method == "POST"
     assert seen[0].url == "https://api.example/v1/worker/drive-jobs/claim"
     assert seen[0].headers["Authorization"] == "Bearer worker-key"
+
+
+def test_claim_reads_a_copy_jobs_context() -> None:
+    context = {
+        "submission_id": "s1",
+        "source_file_id": "src",
+        "filename": "song.mp3",
+        "season_year": "2026",
+        "event_name": "Fling",
+        "division": "Novice",
+        "subfolder": "",
+    }
+    copy = {**JOB, "kind": "copy", "file_id": None, "context": context}
+    api, _ = _api([_ok({"job": copy})], [])
+    job = api.claim_drive_job()
+    assert job is not None and job.context is not None
+    assert job.context.model_dump(exclude_none=True) == context
+
+
+def test_a_trash_claim_has_no_context() -> None:
+    api, _ = _api([_ok({"job": JOB})], [])
+    job = api.claim_drive_job()
+    assert job is not None and job.context is None
+
+
+def test_complete_sends_a_copy_jobs_copy_and_nothing_otherwise() -> None:
+    seen: list[httpx.Request] = []
+    done = _ok({"id": "j1", "status": "done"})
+    api, _ = _api([done, done], seen)
+    api.complete_drive_job("j1", CopyResult(file_id="c1", reused=True))
+    api.complete_drive_job("j2")
+    assert seen[0].url.path == "/v1/worker/drive-jobs/j1/complete"
+    assert json.loads(seen[0].content) == {"result": {"file_id": "c1", "reused": True}}
+    assert seen[1].url.path == "/v1/worker/drive-jobs/j2/complete"
+    assert seen[1].content == b""
+
+
+def test_claim_reads_a_share_jobs_context_and_a_copys_as_its_own() -> None:
+    share = {
+        **JOB,
+        "kind": "move_user_shares",
+        "file_id": None,
+        "context": {
+            "user_id": "u1",
+            "previous_email": "old@example.com",
+            "email": "new@example.com",
+            "folder_ids": ["f1"],
+            "song_file_ids": [],
+        },
+    }
+    copy = {
+        **JOB,
+        "kind": "copy",
+        "context": {"submission_id": "s1", "filename": "song.mp3"},
+    }
+    api, _ = _api([_ok({"job": share}), _ok({"job": copy})], [])
+    moved, copied = api.claim_drive_job(), api.claim_drive_job()
+    assert moved is not None and isinstance(moved.context, ShareContext)
+    assert moved.context.model_dump(exclude_none=True) == share["context"]
+    assert copied is not None and isinstance(copied.context, JobContext)
+
+
+def test_complete_sends_a_share_jobs_result_without_unset_fields() -> None:
+    seen: list[httpx.Request] = []
+    done = _ok({"id": "j1", "status": "done"})
+    api, _ = _api([done, done], seen)
+    api.complete_drive_job("j1", ShareFolderResult(folder_id="f1"))
+    api.complete_drive_job(
+        "j2",
+        MoveSharesResult(
+            moved=[
+                MovedShare(kind="folder", file_id="f1", removed=1),
+                MovedShare(kind="song_file", file_id="s1", removed=0, shared=False),
+            ]
+        ),
+    )
+    assert json.loads(seen[0].content) == {"result": {"folder_id": "f1"}}
+    assert json.loads(seen[1].content) == {
+        "result": {
+            "moved": [
+                {"kind": "folder", "file_id": "f1", "removed": 1},
+                {"kind": "song_file", "file_id": "s1", "removed": 0, "shared": False},
+            ]
+        }
+    }
 
 
 def test_claim_with_nothing_due_is_none() -> None:

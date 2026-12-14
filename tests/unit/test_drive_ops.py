@@ -108,3 +108,183 @@ def test_drive_facade_comes_from_the_shared_google_api(
 
     monkeypatch.setattr(google.GoogleAPI, "from_env", classmethod(lambda *_: _Api()))
     assert drive_ops.drive_facade() == "the facade"
+
+
+# -- copy, rename and move ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Swing Fling", "Swing Fling"),
+        ("  A/B\\C  ", "A-B-C"),
+        ("Two \t spaces", "Two spaces"),
+        (" 　 ", "unknown"),
+        ("", "unknown"),
+    ],
+)
+def test_folder_names_are_sanitized_as_the_api_does(name: str, expected: str) -> None:
+    assert drive_ops.sanitize_folder_name(name) == expected
+
+
+def test_rename_skips_the_write_when_the_name_is_right() -> None:
+    drive = FakeDrive()
+    drive.add("root", "a.mp3", folder=False, id="f1")
+    assert drive_ops.rename_file(drive, "f1", "a.mp3") is False
+    assert not any(name == "rename_file" for name, _ in drive.calls)
+    assert drive_ops.rename_file(drive, "f1", "b.mp3") is True
+    assert drive.nodes["f1"].name == "b.mp3"
+
+
+def _copy(drive: FakeDrive, **overrides: object) -> drive_ops.EventCopy:
+    args: dict[str, object] = {
+        "submission_id": "sub-1",
+        "filename": "song.mp3",
+        "season_year": "2026",
+        "event_name": "Swing/Fling",
+        "division": "Novice",
+        "subfolder": None,
+        "test_file": False,
+    } | overrides
+    return drive_ops.copy_song_to_event_folder(drive, "root", "src", **args)  # type: ignore[arg-type]
+
+
+def test_a_copy_lands_in_the_sanitized_event_path_and_a_rerun_reuses_it() -> None:
+    drive = FakeDrive()
+    drive.add("root", "upload.mp3", folder=False, id="src")
+    first = _copy(drive)
+    assert first.folder_id == drive.path("2026", "Events", "Swing-Fling", "Novice")
+    assert first.reused is False
+    again = _copy(drive)
+    assert (again.file_id, again.reused) == (first.file_id, True)
+
+
+def test_a_failed_copy_drops_the_folder_cache() -> None:
+    drive = FakeDrive()
+    drive.add("root", "upload.mp3", folder=False, id="src")
+    drive.fail["copy_file"] = RuntimeError("boom")
+    FOLDER_CACHE["stale"] = "gone"
+    with pytest.raises(RuntimeError, match="boom"):
+        _copy(drive)
+    assert "stale" not in FOLDER_CACHE
+
+
+def test_a_copy_without_a_file_id_raises() -> None:
+    drive = FakeDrive()
+    drive.copy_file = lambda *_, **__: ""  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="did not return a file id"):
+        _copy(drive)
+
+
+def test_a_move_is_safe_to_repeat() -> None:
+    drive = FakeDrive()
+    drive.add(drive.path("2026", "Novice"), "old.mp3", folder=False, id="c1")
+    kwargs = {
+        "filename": "new.mp3",
+        "season_year": "2026",
+        "event_name": "Fling",
+        "division": "Novice",
+        "subfolder": "Finals",
+    }
+    folder = drive_ops.move_event_copy(drive, "root", "c1", **kwargs)  # type: ignore[arg-type]
+    assert drive_ops.move_event_copy(drive, "root", "c1", **kwargs) == folder  # type: ignore[arg-type]
+    assert drive.nodes["c1"].parents == {folder}
+    assert drive.nodes["c1"].name == "new.mp3"
+    assert sum(1 for name, _ in drive.calls if name == "rename_file") == 1
+
+
+def test_a_failed_move_drops_the_folder_cache() -> None:
+    drive = FakeDrive()
+    drive.add("root", "a.mp3", folder=False, id="c1")
+    drive.fail["move_file"] = RuntimeError("boom")
+    FOLDER_CACHE["stale"] = "gone"
+    with pytest.raises(RuntimeError, match="boom"):
+        drive_ops.move_event_copy(
+            drive,
+            "root",
+            "c1",
+            filename="a.mp3",
+            season_year="2026",
+            event_name="Fling",
+            division="Novice",
+            subfolder=None,
+        )
+    assert "stale" not in FOLDER_CACHE
+
+
+def test_ensure_event_folder_makes_the_sanitized_path_once() -> None:
+    drive = FakeDrive()
+    first = drive_ops.ensure_event_folder(
+        drive, "root", season_year="2026", event_name=" Swing/Fling "
+    )
+    again = drive_ops.ensure_event_folder(
+        drive, "root", season_year="2026", event_name="Swing-Fling"
+    )
+    assert first == again == drive.path("2026", "Events", "Swing-Fling")
+
+
+def test_a_failed_ensure_event_folder_drops_the_folder_cache() -> None:
+    drive = FakeDrive()
+    drive.fail["ensure_folder"] = RuntimeError("boom")
+    FOLDER_CACHE["stale"] = "gone"
+    with pytest.raises(RuntimeError, match="boom"):
+        drive_ops.ensure_event_folder(
+            drive, "root", season_year="2026", event_name="Fling"
+        )
+    assert "stale" not in FOLDER_CACHE
+
+
+def test_share_song_file_leaves_test_addresses_out() -> None:
+    drive = FakeDrive()
+    drive.add("root", "s.mp3", folder=False, id="s1")
+    result = drive_ops.share_song_file(
+        drive, "s1", ["a+clerk_test@example.com", "B@example.com", None]
+    )
+    assert result.shared == ["b@example.com"] and result.failed == []
+    assert drive.calls == [("share_with_readers", ("s1", ("b@example.com",)))]
+
+
+def test_share_song_file_with_only_test_addresses_calls_nothing() -> None:
+    drive = FakeDrive()
+    result = drive_ops.share_with_reader(drive, "s1", "a+CLERK_TEST@example.com")
+    assert (result.shared, result.failed, drive.calls) == ([], [], [])
+
+
+def test_remove_reader_removes_only_the_addresses_reader_permissions() -> None:
+    drive = FakeDrive()
+    drive.add("root", "s.mp3", folder=False, id="s1")
+    drive.nodes["s1"].permissions = [
+        ("a@example.com", "reader"),
+        ("a@example.com", "writer"),
+        ("b@example.com", "reader"),
+    ]
+    assert drive_ops.remove_reader(drive, "s1", " A@example.com ") == 1
+    assert drive_ops.remove_reader(drive, "s1", "a@example.com") == 0
+    assert drive.nodes["s1"].permissions == [
+        ("a@example.com", "writer"),
+        ("b@example.com", "reader"),
+    ]
+
+
+class _Detailed(Exception):
+    def __init__(self, reasons: list[str]) -> None:
+        super().__init__("HttpError 403")
+        self.error_details = [{"reason": r} for r in reasons]
+
+
+@pytest.mark.parametrize(
+    ("error", "refused", "unauthorized"),
+    [
+        (_Detailed(["invalidSharingRequest"]), True, False),
+        (_Detailed(["appNotAuthorizedToChild"]), False, True),
+        (_Detailed(["rateLimitExceeded"]), False, False),
+        (RuntimeError("bad request: INVALIDSHARINGREQUEST"), True, False),
+        (RuntimeError("appNotAuthorizedToChild"), False, True),
+        (RuntimeError("503"), False, False),
+    ],
+)
+def test_drives_refusals_are_read_from_its_reasons_or_message(
+    error: Exception, refused: bool, unauthorized: bool
+) -> None:
+    assert drive_ops.is_refused_recipient(error) is refused
+    assert drive_ops.is_unauthorized_child(error) is unauthorized

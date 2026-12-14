@@ -79,7 +79,7 @@ def test_a_folder_sweep_message_runs_the_sweep(ran: list[tuple[str, Any]]) -> No
         "not json",
         {"type": "deejaytools.song-build", "version": 1, "payload": {}},
         {**DRIVE_JOB, "version": 2},
-        {**DRIVE_JOB, "payload": {"job_type": "copy", "job_id": "j1"}},
+        {**DRIVE_JOB, "payload": {"job_type": "song_build", "job_id": "j1"}},
         {**DRIVE_JOB, "payload": {"job_type": "trash"}},
     ],
 )
@@ -89,6 +89,15 @@ def test_a_message_this_worker_does_not_speak_comes_back_to_dead_letter(
     result = worker.lambda_handler(_event(body), None)
     assert result == {"batchItemFailures": [{"itemIdentifier": "m1"}]}
     assert len(ran) == 1  # no flow ran
+
+
+@pytest.mark.parametrize("kind", ["copy", "rename", "move", "trash"])
+def test_each_drive_job_kind_this_worker_runs_wakes_the_claim_loop(
+    ran: list[tuple[str, Any]], kind: str
+) -> None:
+    body = {**DRIVE_JOB, "payload": {"job_type": kind, "job_id": "j1"}}
+    assert worker.lambda_handler(_event(body), None) == {"batchItemFailures": []}
+    assert ran[1][0] == "drive-jobs"
 
 
 def test_a_flow_that_raises_comes_back_and_the_others_do_not(
