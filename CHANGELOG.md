@@ -1,3 +1,10 @@
+# [1.2.0](https://github.com/mini-app-polis/deejaytools-worker-cog/compare/v1.1.0...v1.2.0) (2026-12-14)
+
+
+### Features
+
+* run api-deejaytools' FX Drive jobs (build, retag and place FX songs) ([b0d6f90](https://github.com/mini-app-polis/deejaytools-worker-cog/commit/b0d6f90bf31a1a577054f4f9edf439dac458d195))
+
 # [1.1.0](https://github.com/mini-app-polis/deejaytools-worker-cog/compare/v1.0.0...v1.1.0) (2026-12-14)
 
 
