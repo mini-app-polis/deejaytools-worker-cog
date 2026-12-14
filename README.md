@@ -12,9 +12,17 @@ Two things, each handed over by its own switch in api-deejaytools
 (`WORKER_DRIVE_JOBS`, `WORKER_FOLDER_SWEEP`); with a switch off the API runs
 that work itself, as before:
 
-- **Drive jobs of the kind `trash`.** It claims every due job, moves its file
-  to `<root>/_deprecated` (outside production, to the Drive trash), and
-  completes or fails the job.
+- **Drive jobs of the kinds `copy`, `rename`, `move`, `trash`,
+  `share_event_folder`, `unshare_event_folder`, `share_song` and
+  `move_user_shares`.** It claims every due job and does what the API's
+  runner would: copies a submission's song into its event's division folder
+  (reusing a copy already tagged for the submission), renames or moves that
+  copy, moves a file to `<root>/_deprecated` (outside production, to the
+  Drive trash), gives an address reader access to an event's folder or a
+  song's file or takes it away, or moves a person's access from their old
+  address to their new one. Then it completes the job (a copy with its
+  copy's id, a folder share with its folder, a moved address with each share
+  it moved) or fails it, refused when Drive refuses the share.
 - **The deleted-event folder sweep.** It claims the sweep, lists the event
   folders `<root>/<season>/Events/<event>/`, and trashes those no event
   maps to and that hold no file, up to the limit the claim gives.
@@ -29,7 +37,7 @@ One SQS message per run, sent by api-deejaytools:
 
 | Message | Payload | Runs |
 |---|---|---|
-| `deejaytools.drive-job` (version 1) | `{job_type: "trash", job_id}` | The claim loop: every due job of the worker's kinds |
+| `deejaytools.drive-job` (version 1) | `{job_type, job_id}`, `job_type` one of the Drive job kinds above | The claim loop: every due job of the worker's kinds |
 | `deejaytools.folder-sweep` (version 1) | `{job_type: "folder_sweep"}` | The folder sweep |
 
 Any other type, version or job kind is an unprocessable message: it
@@ -37,8 +45,10 @@ dead-letters. See [docs/PIPELINE.md](docs/PIPELINE.md).
 
 ## Outputs
 
-- Files moved to `_deprecated` (or trashed) and empty event folders trashed
-  in deejaytools' Drive tree.
+- Submission copies made, renamed and moved under
+  `<root>/<season>/Events/<event>/<division>/`, files moved to `_deprecated`
+  (or trashed), empty event folders trashed, and reader permissions on event
+  folders and song files given and removed in deejaytools' Drive tree.
 - Each job's outcome posted to api-deejaytools (`complete`, `fail`), and the
   sweep's count of trashed folders.
 - One run report per message, logged (not posted: run reports go to

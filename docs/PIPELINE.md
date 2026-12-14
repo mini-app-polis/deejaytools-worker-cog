@@ -3,7 +3,7 @@
 ## Where this cog fits
 
 ```
-api-deejaytools ── adds a trash job / sweep is due, switch on
+api-deejaytools ── adds a Drive job of a worker kind / sweep is due, switch on
       │  SQS message (deejaytools-worker-jobs.fifo, one message group)
       ▼
 deejaytools-worker-cog (Lambda, reserved concurrency 1)
@@ -19,19 +19,57 @@ job is the API's row, and a send that failed leaves it for the next claim.
 
 ## Message → routes
 
-**`deejaytools.drive-job`** (`payload.job_type` must be `trash`):
+**`deejaytools.drive-job`** (`payload.job_type` one of `copy`, `rename`,
+`move`, `trash`, `share_event_folder`, `unshare_event_folder`, `share_song`,
+`move_user_shares`):
 
 1. `POST /v1/worker/drive-jobs/claim` → `{job}` or `{job: null}`.
-   `{job: null}` ends the run.
-2. Run the job: `trash` moves `job.file_id` to `<root>/_deprecated`
-   (made if missing), removing its other parents; outside production it
-   puts the file in the Drive trash instead. As api-deejaytools'
-   `soft_delete`.
-3. `POST /v1/worker/drive-jobs/{id}/complete`, or on any error
-   `POST /v1/worker/drive-jobs/{id}/fail` with `{error, refused: false}`.
-   The API retries with its backoff and attempt limit. Nothing is refused:
-   the API's own trash runner refuses nothing either. A claimed kind this
-   worker does not run is failed the same way.
+   `{job: null}` ends the run. Every kind but `trash` carries a `context`:
+   what the API's runner would pass to Drive.
+2. Run the job, as api-deejaytools' runner does (its `services/drive.py`).
+   Folder names are sanitized as the API's are; the destination is
+   `<root>/<season_year>/Events/<event_name>/<division>[/<subfolder>]`,
+   each folder made if missing (`subfolder` `""` is the division folder).
+   - `copy`: a file in the destination tagged
+     `deejaytools_submission_id=<submission_id>` is reused; otherwise
+     `source_file_id` is copied there as `filename`, with that tag (outside
+     production also tagged as a test file).
+   - `rename`: `file_id` is renamed `filename`, unless it already is.
+   - `move`: `file_id` is moved into the destination, out of every other
+     folder, and renamed `filename`.
+   - `trash`: `job.file_id` moves to `<root>/_deprecated` (made if
+     missing), removing its other parents; outside production it goes to
+     the Drive trash instead.
+
+   - `share_event_folder`: `<root>/<season_year>/Events/<event_name>` is
+     made if missing and `email` given reader access, with no notification
+     email.
+   - `unshare_event_folder`: every reader permission `email` holds directly
+     on each of `folder_ids` is removed.
+   - `share_song`: the partner's `email` is given reader access to
+     `file_id`. Best effort: an address Drive refuses is logged and the job
+     still completes.
+   - `move_user_shares`: `previous_email`'s reader permissions are removed
+     from each of `folder_ids`; each of `song_file_ids` is shared with
+     `email` (best effort) and `previous_email`'s reader permissions on it
+     removed.
+
+   Clerk test addresses (`+clerk_test@`) are never shared with. A Drive
+   error during `copy`, `move` or making a shared folder drops the folder
+   cache, so the retry looks the folders up again.
+3. `POST /v1/worker/drive-jobs/{id}/complete`, which the API records: a
+   `copy` with `{result: {file_id, reused}}`, a `share_event_folder` with
+   `{result: {folder_id}}`, a `move_user_shares` with `{result: {moved}}`,
+   one entry per folder and song file (`kind` `folder` or `song_file`,
+   `file_id`, `removed` and, for a song file, `shared`); the others with no
+   body. On an error, `POST /v1/worker/drive-jobs/{id}/fail` with
+   `{error, refused}`. Drive's refusals of a `share_event_folder`
+   (`invalidSharingRequest`, `appNotAuthorizedToChild`, an address Drive
+   cannot share with) are `refused: true`, which fails the job at once, as
+   the API's runner refuses it; reasons name the user id, never the
+   address. Any other error is `refused: false`, and the API retries it with
+   its backoff and attempt limit. A claimed kind this worker does not run,
+   or a claim missing its context, is failed the same way.
 4. Back to 1, until no job is due or less than a minute is left before the
    run's deadline.
 

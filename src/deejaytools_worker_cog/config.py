@@ -61,7 +61,8 @@ def root_folder_id() -> str:
 
 def marks_test_files() -> bool:
     """Whether a trash job puts files in the Drive trash rather than
-    ``_deprecated``: everywhere but production, as api-deejaytools does."""
+    ``_deprecated``, and a copy is tagged as a test file: everywhere but
+    production, as api-deejaytools does."""
     return not is_production()
 
 

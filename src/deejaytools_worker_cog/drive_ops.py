@@ -5,25 +5,60 @@ Every Drive call goes through the fleet's ``DriveFacade``
 nothing here calls googleapiclient. The layout is api-deejaytools'::
 
     <root>/
-    ├── <season>/Events/<event>/…     event folders, the sweep's
+    ├── <season>/Events/<event>/<division>[/<subfolder>]/
+    │                                 event folders: a submission's copy,
+    │                                 the sweep's
     └── _deprecated/                  where a trash job moves a file
 
 Each function mirrors the API's own (``services/drive.py``): ``soft_delete``,
-``list_event_folders``, ``empty_folder_tree`` and ``trash_folders``. Keep
+``rename_file``, ``copy_song_to_event_folder``, ``move_event_copy``,
+``ensure_event_folder``, ``share_with_reader``, ``share_song_file``,
+``remove_reader``, ``list_event_folders``, ``empty_folder_tree`` and
+``trash_folders``; ``is_refused_recipient`` and ``is_unauthorized_child``
+mirror its share runners' (``services/drive_jobs/share_jobs.py``). Keep
 them in step with it: the worker runs the same job the API ran before its
 switch was flipped.
 """
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from mini_app_polis.google.drive import FOLDER_CACHE
+from mini_app_polis.google.drive import FOLDER_CACHE, ShareResult, clear_folder_cache
 
 EVENTS_FOLDER = "Events"
 DEPRECATED_FOLDER = "_deprecated"
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
+
+#: The tag on a submission's copy, so a rerun finds and reuses it.
+SUBMISSION_APP_PROPERTY = "deejaytools_submission_id"
+
+#: The tag on a file made outside production, as api-deejaytools tags its own.
+TEST_FILE_APP_PROPERTY = "deejaytools_test_file"
+_TEST_FILE_VALUE = "1"
+
+#: What marks a Clerk test address (the API's e2e and contract suites'),
+#: which Drive always refuses: such an address is never shared with.
+TEST_ADDRESS_MARKER = "+clerk_test@"
+
+# JavaScript's WhiteSpace and LineTerminator (api-deejaytools' zod_coerce):
+# what its folder names are trimmed of and split on.
+_JS_WHITESPACE = (
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+_JS_WS_RUN = re.compile(f"[{re.escape(_JS_WHITESPACE)}]+")
+
+
+def sanitize_folder_name(name: str) -> str:
+    """A folder name as api-deejaytools makes it: ``/`` and ``\\`` become
+    ``-``, runs of whitespace collapse to one space, the ends are trimmed,
+    and an empty result becomes ``unknown``."""
+    trimmed = name.replace("/", "-").replace("\\", "-").strip(_JS_WHITESPACE)
+    return " ".join(_JS_WS_RUN.split(trimmed)) if trimmed else "unknown"
 
 
 def drive_facade() -> Any:
@@ -43,6 +78,134 @@ def soft_delete(drive: Any, root: str, file_id: str, *, to_trash: bool) -> None:
         return
     deprecated_id = drive.ensure_folder(root, DEPRECATED_FOLDER)
     drive.move_file(file_id, new_parent_id=deprecated_id, remove_from_parents=True)
+
+
+def rename_file(drive: Any, file_id: str, name: str) -> bool:
+    """Rename a file if its current name differs; True when a change was
+    made. Reading first makes a repeated rename cost no write."""
+    if drive.get_file_name(file_id) == name:
+        return False
+    drive.rename_file(file_id, name)
+    return True
+
+
+def _ensure_event_path(
+    drive: Any,
+    root: str,
+    *,
+    season_year: str,
+    event_name: str,
+    division: str,
+    subfolder: str | None,
+) -> str:
+    """``<root>/<season_year>/Events/<event_name>/<division>[/<subfolder>]``,
+    each folder found or made; the last one's id."""
+    year_id = drive.ensure_folder(root, sanitize_folder_name(season_year))
+    events_id = drive.ensure_folder(year_id, EVENTS_FOLDER)
+    event_id = drive.ensure_folder(events_id, sanitize_folder_name(event_name))
+    folder_id: str = drive.ensure_folder(event_id, sanitize_folder_name(division))
+    if subfolder:
+        folder_id = drive.ensure_folder(folder_id, sanitize_folder_name(subfolder))
+    return folder_id
+
+
+@dataclass(frozen=True)
+class EventCopy:
+    """An event copy: its id, the folder it is in, and whether it already
+    existed."""
+
+    file_id: str
+    folder_id: str
+    reused: bool
+
+
+def copy_song_to_event_folder(
+    drive: Any,
+    root: str,
+    source_file_id: str,
+    *,
+    submission_id: str,
+    filename: str,
+    season_year: str,
+    event_name: str,
+    division: str,
+    subfolder: str | None,
+    test_file: bool,
+) -> EventCopy:
+    """Copy a song file into
+    ``<root>/<season_year>/Events/<event_name>/<division>[/<subfolder>]/<filename>``,
+    tagged ``deejaytools_submission_id=<submission_id>`` (and, with
+    ``test_file``, as a test file).
+
+    A file already in the destination with the submission's tag is returned
+    (``reused``) instead of a second copy, so a rerun after a lost lease or
+    a failed completion makes none. On any error the folder cache is
+    dropped before re-raising: a cached id for a folder since deleted would
+    otherwise fail every retry in this warm container.
+    """
+    try:
+        folder_id = _ensure_event_path(
+            drive,
+            root,
+            season_year=season_year,
+            event_name=event_name,
+            division=division,
+            subfolder=subfolder,
+        )
+        existing = drive.find_files_by_app_property(
+            folder_id, key=SUBMISSION_APP_PROPERTY, value=submission_id
+        )
+        if existing:
+            return EventCopy(existing[0], folder_id, reused=True)
+        tags = {SUBMISSION_APP_PROPERTY: submission_id}
+        if test_file:
+            tags[TEST_FILE_APP_PROPERTY] = _TEST_FILE_VALUE
+        file_id = drive.copy_file(
+            source_file_id,
+            parent_folder_id=folder_id,
+            name=filename,
+            app_properties=tags,
+        )
+    except Exception:
+        clear_folder_cache()
+        raise
+    if not file_id:
+        raise RuntimeError("Drive copy did not return a file id")
+    return EventCopy(file_id, folder_id, reused=False)
+
+
+def move_event_copy(
+    drive: Any,
+    root: str,
+    file_id: str,
+    *,
+    filename: str,
+    season_year: str,
+    event_name: str,
+    division: str,
+    subfolder: str | None,
+) -> str:
+    """Move an event copy into
+    ``<root>/<season_year>/Events/<event_name>/<division>[/<subfolder>]/``,
+    out of every folder it was in, and rename it ``filename``; the
+    destination folder's id. Safe to repeat. On an error finding the folders
+    or moving, the folder cache is dropped before re-raising, as for a copy.
+    """
+    try:
+        folder_id = _ensure_event_path(
+            drive,
+            root,
+            season_year=season_year,
+            event_name=event_name,
+            division=division,
+            subfolder=subfolder,
+        )
+        drive.move_file(file_id, new_parent_id=folder_id, remove_from_parents=True)
+    except Exception:
+        clear_folder_cache()
+        raise
+    rename_file(drive, file_id, filename)
+    return folder_id
 
 
 @dataclass(frozen=True)
@@ -103,3 +266,81 @@ def trash_folders(drive: Any, folder_ids: list[str]) -> None:
         for key, cached in list(FOLDER_CACHE.items()):
             if cached in trashed:
                 FOLDER_CACHE.pop(key, None)
+
+
+def ensure_event_folder(
+    drive: Any, root: str, *, season_year: str, event_name: str
+) -> str:
+    """The event's folder, ``<root>/<season_year>/Events/<event_name>/``,
+    made if missing, as an event copy makes it. On any error the folder
+    cache is dropped before re-raising, as for a copy."""
+    try:
+        year_id = drive.ensure_folder(root, sanitize_folder_name(season_year))
+        events_id = drive.ensure_folder(year_id, EVENTS_FOLDER)
+        folder_id: str = drive.ensure_folder(
+            events_id, sanitize_folder_name(event_name)
+        )
+    except Exception:
+        clear_folder_cache()
+        raise
+    return folder_id
+
+
+def is_test_address(email: str | None) -> bool:
+    """Whether ``email`` is a Clerk test address (``TEST_ADDRESS_MARKER``)."""
+    return TEST_ADDRESS_MARKER in (email or "").lower()
+
+
+def share_song_file(
+    drive: Any, file_id: str, emails: Iterable[str | None]
+) -> ShareResult:
+    """Grant ``reader`` on a file to each address, with no notification
+    email (the facade's ``share_with_readers``, which cleans the addresses).
+    Clerk test addresses are left out: Drive would only refuse them.
+    Per-address failures come back in ``ShareResult.failed``, never
+    raised."""
+    addresses = [email for email in emails if not is_test_address(email)]
+    if not addresses:
+        return ShareResult(shared=[], failed=[])
+    result: ShareResult = drive.share_with_readers(file_id, addresses)
+    return result
+
+
+def share_with_reader(drive: Any, file_id: str, email: str) -> ShareResult:
+    """Grant ``reader`` on a file or folder to one address, as
+    ``share_song_file`` does. An address the facade drops as invalid comes
+    back in neither list."""
+    return share_song_file(drive, file_id, [email])
+
+
+def remove_reader(drive: Any, file_id: str, email: str) -> int:
+    """Remove every ``reader`` permission ``email`` holds directly on a file
+    or folder (the facade's ``remove_permission``); how many were removed.
+    Safe to repeat. Drive errors propagate."""
+    removed: int = drive.remove_permission(file_id, email, role="reader")
+    return removed
+
+
+def _has_reason(error: BaseException, reason: str) -> bool:
+    """Whether Drive gave ``reason`` for ``error``, in its details or, when
+    it has none, its message."""
+    details = getattr(error, "error_details", None)
+    if isinstance(details, list) and any(
+        isinstance(d, dict) and d.get("reason") == reason for d in details
+    ):
+        return True
+    return reason.lower() in str(error).lower()
+
+
+def is_refused_recipient(error: BaseException) -> bool:
+    """Whether Drive refused the recipient itself (``invalidSharingRequest``:
+    no Google account for the address while the share sends no email, or a
+    domain policy). Retrying cannot change that answer."""
+    return _has_reason(error, "invalidSharingRequest")
+
+
+def is_unauthorized_child(error: BaseException) -> bool:
+    """Whether Drive refused because the folder holds a file the app cannot
+    write (``appNotAuthorizedToChild``): one put there outside the app.
+    Retrying cannot change that answer until the file is moved out."""
+    return _has_reason(error, "appNotAuthorizedToChild")
