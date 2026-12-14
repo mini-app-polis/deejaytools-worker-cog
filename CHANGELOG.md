@@ -1,3 +1,10 @@
+# [1.3.0](https://github.com/mini-app-polis/deejaytools-worker-cog/compare/v1.2.1...v1.3.0) (2026-12-14)
+
+
+### Features
+
+* run song lengths, audio checks and the waveform backfill through api-deejaytools' worker routes ([788c813](https://github.com/mini-app-polis/deejaytools-worker-cog/commit/788c813d37f82a794282a3c3f58b6204e327d1b6))
+
 ## [1.2.1](https://github.com/mini-app-polis/deejaytools-worker-cog/compare/v1.2.0...v1.2.1) (2026-12-14)
 
 
