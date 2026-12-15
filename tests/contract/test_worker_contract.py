@@ -43,7 +43,6 @@ from deejaytools_worker_cog.api_client import (
     JobContext,
     LeaseLost,
     MoveSharesResult,
-    NotHandedToWorker,
     ShareContext,
     ShareFolderResult,
     SongBuildClaim,
@@ -182,7 +181,6 @@ def _calls(body: dict[str, Any]) -> dict[str, Callable[[WorkerApi], Any]]:
 
 
 ERRORS: dict[str, type[WorkerApiError]] = {
-    "NOT_HANDED_TO_WORKER": NotHandedToWorker,
     "LEASE_LOST": LeaseLost,
 }
 

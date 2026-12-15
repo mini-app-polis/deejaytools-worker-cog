@@ -21,7 +21,6 @@ from deejaytools_worker_cog.api_client import (
     LeaseLost,
     MovedShare,
     MoveSharesResult,
-    NotHandedToWorker,
     ShareFolderResult,
     WorkerApiError,
 )
@@ -55,10 +54,6 @@ def _drive(fake: FakeDrive, *, to_trash: bool = False) -> tuple[jobs.Drive, list
         return fake
 
     return jobs.Drive(facade=facade, root=lambda: "root", to_trash=to_trash), built
-
-
-def _not_handed() -> NotHandedToWorker:
-    return NotHandedToWorker(409, "NOT_HANDED_TO_WORKER", "off")
 
 
 def _lease_lost() -> LeaseLost:
@@ -101,15 +96,6 @@ def test_nothing_due_never_builds_drive() -> None:
     drive, built = _drive(FakeDrive())
     jobs.run_drive_jobs(api, drive, _report())  # type: ignore[arg-type]
     assert api.calls == [("claim",)] and built == []
-
-
-def test_switched_off_in_the_api_the_run_ends_quietly() -> None:
-    api = FakeApi(claims=[_not_handed()])
-    drive, built = _drive(FakeDrive())
-    report = _report()
-    jobs.run_drive_jobs(api, drive, report)  # type: ignore[arg-type]
-    assert built == [] and report.notes["not_handed_to_worker"] == 1
-    assert report.severity == "SUCCESS"
 
 
 def test_a_drive_error_fails_the_job_for_the_api_to_retry() -> None:
@@ -697,13 +683,6 @@ def test_a_sweep_held_by_another_claim_does_nothing() -> None:
     jobs.run_folder_sweep(api, drive, report)  # type: ignore[arg-type]
     assert built == [] and api.calls == [("claim_sweep",)]
     assert report.notes["held_by_another_claim"] == 1
-
-
-def test_a_sweep_switched_off_in_the_api_ends_quietly() -> None:
-    api = FakeApi(sweep=_not_handed())
-    drive, built = _drive(FakeDrive())
-    jobs.run_folder_sweep(api, drive, _report())  # type: ignore[arg-type]
-    assert built == []
 
 
 def test_a_drive_error_releases_the_claim_with_what_was_trashed_and_raises() -> None:

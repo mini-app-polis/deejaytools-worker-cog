@@ -36,7 +36,6 @@ from deejaytools_worker_cog.api_client import (
     LeaseLost,
     MovedShare,
     MoveSharesResult,
-    NotHandedToWorker,
     ShareContext,
     ShareFolderResult,
     WorkerApi,
@@ -70,7 +69,7 @@ CLAIM_RESERVE_SECONDS = 60.0
 
 class DriveJobRefused(RuntimeError):
     """Drive refused the job in a way no retry can change: reported with
-    ``refused``, so the API fails it at once, as its runner's refusal."""
+    ``refused``, so the API fails it at once."""
 
 
 @dataclass(frozen=True)
@@ -513,24 +512,18 @@ def run_drive_jobs(api: WorkerApi, drive: Drive, report: RunReport) -> None:
     Each job is completed, or failed with the error. Failures are retried by
     the API with its backoff and attempt limit, except Drive's refusals
     (:class:`DriveJobRefused`), reported ``refused`` so the API fails the job
-    at once, as its runner's refusal does. A ``copy``,
+    at once. A ``copy``,
     ``share_event_folder``, ``move_user_shares`` or FX job is completed with
     its result. A kind this worker does not run is failed, for the API to
     retry. A lost lease (at the completion, or when a build fetches its
-    staged bytes) is skipped: the job's new holder reports it. Switched off
-    in the API, the flow stops.
+    staged bytes) is skipped: the job's new holder reports it.
     """
     while True:
         if not time_left_to_claim():
             report.notice("stopped_for_time")
             log.warning("drive_jobs_stopped reason=deadline")
             return
-        try:
-            job = api.claim_drive_job()
-        except NotHandedToWorker:
-            report.note("not_handed_to_worker")
-            log.info("drive_jobs_skipped reason=not_handed_to_worker")
-            return
+        job = api.claim_drive_job()
         if job is None:
             return
         try:
@@ -618,12 +611,7 @@ def run_folder_sweep(api: WorkerApi, drive: Drive, report: RunReport) -> None:
     trashed so far, and the error is raised so the message comes back; the
     next sweep picks up where this one stopped.
     """
-    try:
-        claim = api.claim_folder_sweep()
-    except NotHandedToWorker:
-        report.note("not_handed_to_worker")
-        log.info("folder_sweep_skipped reason=not_handed_to_worker")
-        return
+    claim = api.claim_folder_sweep()
     if claim is None:
         report.note("held_by_another_claim")
         log.info("folder_sweep_skipped reason=held_by_another_claim")

@@ -3,7 +3,7 @@
 ## Where this cog fits
 
 ```
-api-deejaytools ── adds a Drive job of a worker kind / sweep, a song step or a song build is due, switch on
+api-deejaytools ── adds a Drive job of a worker kind / sweep, a song step or a song build is due
       │  SQS message (deejaytools-worker-jobs.fifo, one message group)
       ▼
 deejaytools-worker-cog (Lambda, reserved concurrency 1)
@@ -189,8 +189,7 @@ song named only woke the worker.
    keeping any recorded file.
 5. Back to 1, until no build is due or less than a minute is left.
 
-**Any route** answering `409 NOT_HANDED_TO_WORKER` means the switch is
-off: the run logs it and ends without failing. `409 LEASE_LOST` means the
+**Any route** answering `409 LEASE_LOST` means the
 claim ran out and someone else holds the job, sweep, song or build (also
 when a build fetches its staged bytes or renews its lease): it is skipped.
 Any other error answer fails the message, which comes back and, after
