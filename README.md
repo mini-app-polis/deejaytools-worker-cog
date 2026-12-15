@@ -2,7 +2,8 @@
 
 api-deejaytools' heavy jobs, run on AWS Lambda behind their own SQS FIFO
 queue (`deejaytools-worker-jobs.fifo`), as ecosystem-standards ADR-0020
-section 4 decides. The worker reaches its jobs only through api-deejaytools'
+section 4 decides. Development has its own function, deployed from `dev`,
+behind `deejaytools-worker-dev-jobs.fifo`, doing the same for api-dev. The worker reaches its jobs only through api-deejaytools'
 `/v1/worker` routes, as a named machine: it claims a job, does the Drive
 work, and reports the outcome. Claims, leases and retries stay in the API.
 
