@@ -8,9 +8,10 @@ work, and reports the outcome. Claims, leases and retries stay in the API.
 
 ## What this cog does
 
-Three kinds of work, each handed over by its own switch in api-deejaytools
+Four kinds of work, each handed over by its own switch in api-deejaytools
 (`WORKER_DRIVE_JOBS`, `WORKER_FOLDER_SWEEP`, `WORKER_SONG_LENGTHS`,
-`WORKER_AUDIO_CHECKS`, `WORKER_WAVEFORMS`); with a switch off the API runs
+`WORKER_AUDIO_CHECKS`, `WORKER_WAVEFORMS`, `WORKER_SONG_BUILDS`); with a
+switch off the API runs
 that work itself, as before:
 
 - **Drive jobs of the kinds `copy`, `rename`, `move`, `trash`,
@@ -41,9 +42,18 @@ that work itself, as before:
   completes the song with what it measured, and the API records it (adding
   SH Labs' AI detection to an audio check). Whether a check meets the
   music standard is the API's to judge.
+- **Song builds.** It claims each due build with the build's own claim and
+  lease, which the API names the file under, works out its tags, folder
+  and appProperties, and records any file already uploaded for the song.
+  With no file recorded it fetches the staged bytes, reads their length
+  (mutagen), tags them (common-python-utils' `AudioTagger`), uploads them
+  into the claim's folder and records the file id as soon as the upload
+  returns; with one recorded it never uploads again. It shares the file
+  with the claim's addresses and completes the build, which the API
+  records as its own build does.
 
-Nothing else yet: song builds and the other Drive job kinds move here
-later, each in its own change
+Nothing else yet: the other Drive job kinds move here later, each in its
+own change
 ([ADR-0001](docs/decisions/ADR-0001-worker-contract-and-scope.md)).
 
 ## Inputs
@@ -55,6 +65,7 @@ One SQS message per run, sent by api-deejaytools:
 | `deejaytools.drive-job` (version 1) | `{job_type, job_id}`, `job_type` one of the Drive job kinds above | The claim loop: every due job of the worker's kinds |
 | `deejaytools.folder-sweep` (version 1) | `{job_type: "folder_sweep"}` | The folder sweep |
 | `deejaytools.song-length`, `deejaytools.audio-check`, `deejaytools.waveform` (version 1) | `{job_type, song_id}` | That step's claim loop: every due song |
+| `deejaytools.song-build` (version 1) | `{job_type: "song_build", song_id}` | The build's claim loop: every due build |
 
 Any other type, version or job kind is an unprocessable message: it
 dead-letters. See [docs/PIPELINE.md](docs/PIPELINE.md).
@@ -65,11 +76,12 @@ dead-letters. See [docs/PIPELINE.md](docs/PIPELINE.md).
   `<root>/<season>/Events/<event>/<division>/`; FX originals, tagged FX
   files and events' FX copies under `<root>/FX/` and
   `<root>/<season>/Events/<event>/FX/`; files moved to `_deprecated`
-  (or trashed), empty event folders trashed, and reader permissions on event
+  (or trashed), empty event folders trashed, built songs' tagged files
+  uploaded into their division folders, and reader permissions on event
   folders and song files given and removed in deejaytools' Drive tree.
 - Each job's outcome posted to api-deejaytools (`complete`, `fail`), the
-  sweep's count of trashed folders, and each song's length, audio-check
-  measurements or waveform.
+  sweep's count of trashed folders, each song's length, audio-check
+  measurements or waveform, and each build's file and length.
 - One run report per message, logged (not posted: run reports go to
   api-kaianolevine-com, and this worker holds no key for it).
 

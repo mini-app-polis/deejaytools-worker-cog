@@ -1,5 +1,5 @@
-"""The three song steps: song lengths, audio checks and the waveform
-backfill (api-deejaytools ADR-0020, group 4).
+"""The three song steps (song lengths, audio checks and the waveform
+backfill, api-deejaytools ADR-0020, group 4) and song builds (group 5).
 
 Each claims one song at a time from api-deejaytools, downloads its Drive
 file, measures it (:mod:`deejaytools_worker_cog.audio`, the API's own
@@ -19,7 +19,19 @@ What is reported, as the API's scheduler step would record it:
 - **Waveform**: completed with the peaks and RMS levels. A file that
   cannot be downloaded or decoded is failed, which stamps the try.
 
-``LEASE_LOST`` at a completion or failure is skipped: the song's new claim
+- **Song build**: claimed with the build's own claim and lease. With no
+  file recorded for it, the staged bytes are fetched, their length read
+  (mutagen), tagged with the claim's tags (common-python-utils'
+  ``AudioTagger``), uploaded into the claim's folder with its filename and
+  appProperties, and the file id posted to the API as soon as the upload
+  returns. With a file recorded (``drive_file_id``), nothing is uploaded
+  again. The file is shared with the claim's addresses (best effort, as a
+  ``share_song`` job) and the build completed with the length read. The
+  lease is renewed before each slow step (the download and the upload). Any
+  error fails the build with its message, and the API retries it with its
+  backoff, keeping any recorded file.
+
+``LEASE_LOST`` at any call is skipped: the song's new claim
 reports it. ``NOT_HANDED_TO_WORKER`` at a claim ends the flow quietly.
 
 Duplicate handling (ADR-0002): a message only wakes the claim loop and the
@@ -38,15 +50,17 @@ from mini_app_polis import logger as logger_mod
 from mini_app_polis.deadline import RunDeadlineReached
 from mini_app_polis.pipeline_status import RunReport
 
-from deejaytools_worker_cog import audio, drive_ops
+from deejaytools_worker_cog import audio, drive_ops, tagging
 from deejaytools_worker_cog.api_client import (
     AUDIO_CHECKS,
+    SONG_BUILDS,
     SONG_LENGTHS,
     WAVEFORMS,
     AudioCheckClaim,
     AudioCheckResult,
     LeaseLost,
     NotHandedToWorker,
+    SongBuildClaim,
     SongClaim,
     WaveformClaim,
     WorkerApi,
@@ -142,6 +156,59 @@ def run_waveform(drive: Drive, claim: WaveformClaim, api: WorkerApi) -> None:
     log.info("song_waveform_read song=%s peaks=%d", claim.song_id, len(drawn.peaks))
 
 
+def run_song_build(drive: Drive, claim: SongBuildClaim, api: WorkerApi) -> None:
+    """Build the claimed song: tag and upload its staged bytes unless a file
+    is recorded for it, share the file, and complete the build."""
+    file_id = claim.drive_file_id
+    duration_ms: int | None = None
+    if file_id is None:
+        api.renew_song_build(claim.claim_id)
+        data = api.song_build_bytes(claim.claim_id)
+        duration_ms = audio.read_duration_ms(data)
+        tagged = tagging.tag_song_bytes(
+            data,
+            title=claim.tags.title,
+            artist=claim.tags.artist,
+            year=claim.tags.year,
+            genre=claim.tags.genre,
+            filename=claim.filename,
+            mime_type=claim.mime_type,
+        )
+        del data
+        api.renew_song_build(claim.claim_id)
+        uploaded = drive_ops.upload_song_file(
+            drive.facade(),
+            claim.folder_id,
+            tagged,
+            filename=claim.filename,
+            mime_type=claim.mime_type,
+            app_properties=claim.app_properties,
+        )
+        file_id = api.record_song_build_file(claim.claim_id, uploaded).drive_file_id
+        log.info(
+            "song_build_uploaded song=%s drive_file_id=%s kept=%s",
+            claim.song_id,
+            uploaded,
+            file_id,
+        )
+    shared = drive_ops.share_song_file(drive.facade(), file_id, claim.share_with)
+    if shared.failed:
+        log.warning(
+            "song_drive_share_partial_failure song=%s file=%s shared=%d failed=%s",
+            claim.song_id,
+            file_id,
+            len(shared.shared),
+            [(type(err).__name__, str(err)) for _email, err in shared.failed],
+        )
+    api.complete_song_build(claim.claim_id, duration_ms)
+    log.info(
+        "song_build_completed song=%s drive_file_id=%s ms=%s",
+        claim.song_id,
+        file_id,
+        duration_ms,
+    )
+
+
 def _run_step(
     step: str,
     api: WorkerApi,
@@ -159,7 +226,7 @@ def _run_step(
             log.warning("song_step_stopped step=%s reason=deadline", step)
             return
         try:
-            claim: SongClaim | None = claim_next()
+            claim: SongClaim | SongBuildClaim | None = claim_next()
         except NotHandedToWorker:
             report.note("not_handed_to_worker")
             log.info("song_step_skipped step=%s reason=not_handed_to_worker", step)
@@ -221,4 +288,15 @@ def run_waveforms(api: WorkerApi, drive: Drive, report: RunReport) -> None:
         report,
         api.claim_waveform,
         lambda claim: run_waveform(drive, claim, api),
+    )
+
+
+def run_song_builds(api: WorkerApi, drive: Drive, report: RunReport) -> None:
+    """Build every song due for its build."""
+    _run_step(
+        SONG_BUILDS,
+        api,
+        report,
+        api.claim_song_build,
+        lambda claim: run_song_build(drive, claim, api),
     )

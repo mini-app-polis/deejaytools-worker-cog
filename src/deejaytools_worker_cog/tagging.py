@@ -1,7 +1,8 @@
-"""An FX song's tags, as api-deejaytools writes them (its
-docs/AUDIO-TAGGING.md, "FX"): title, the category as artist, the genre
-``_FX_``, and a comment recording the tags the original arrived with
-(``title=…,artist=…,album=…``, the non-blank ones).
+"""A song's and an FX song's tags, as api-deejaytools writes them (its
+docs/AUDIO-TAGGING.md): a built song's title, artist, year and genre, as
+its claim gives them; an FX song's title, the category as artist and the
+genre ``_FX_``. Both get a comment recording the tags the file arrived
+with (``title=…,artist=…,album=…``, the non-blank ones).
 
 The tags are written by common-python-utils' ``AudioTagger``
 (``mini_app_polis.mp3``), which works on a file: the bytes go through a
@@ -45,39 +46,74 @@ def provenance(tags: Mapping[str, str]) -> str:
     return ",".join(f"{key}={value}" for key, value in pairs if value)
 
 
-def tag_fx_bytes(
-    data: bytes, *, title: str, artist: str, genre: str, mime_type: str | None
+def _tag_bytes(
+    data: bytes, metadata: Mapping[str, str], *, suffix: str, kind: str
 ) -> bytes:
-    """``data`` with the FX tags written in; ``data`` itself, unchanged, when
-    it cannot be tagged."""
+    """``data`` with ``metadata`` and the provenance comment written in;
+    ``data`` itself, unchanged, when it cannot be tagged."""
     tagger = AudioTagger()
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / f"fx{_SUFFIXES.get(mime_type or '', '')}"
+        path = Path(tmp) / f"{kind}{suffix}"
         path.write_bytes(data)
         try:
             snapshot = tagger.read(str(path))
             if isinstance(snapshot, UnsupportedFile):
                 log.warning(
-                    "fx_tagger_unsupported mime=%s bytes=%d reason=%s",
-                    mime_type,
+                    "%s_tagger_unsupported suffix=%s bytes=%d reason=%s",
+                    kind,
+                    suffix,
                     len(data),
                     snapshot.reason,
                 )
                 return data
-            metadata = {
-                "title": title,
-                "artist": artist,
-                "genre": genre,
-                "comment": provenance(snapshot.tags),
-            }
-            tagger.write(str(path), metadata, ensure_virtualdj_compat=True)
+            tagger.write(
+                str(path),
+                {**metadata, "comment": provenance(snapshot.tags)},
+                ensure_virtualdj_compat=True,
+            )
             return path.read_bytes()
         except Exception as exc:  # noqa: BLE001 — tagging never fails the job
             log.warning(
-                "fx_tagger_failed mime=%s bytes=%d error=%s: %s",
-                mime_type,
+                "%s_tagger_failed suffix=%s bytes=%d error=%s: %s",
+                kind,
+                suffix,
                 len(data),
                 type(exc).__name__,
                 exc,
             )
             return data
+
+
+def tag_fx_bytes(
+    data: bytes, *, title: str, artist: str, genre: str, mime_type: str | None
+) -> bytes:
+    """``data`` with the FX tags written in; ``data`` itself, unchanged, when
+    it cannot be tagged."""
+    return _tag_bytes(
+        data,
+        {"title": title, "artist": artist, "genre": genre},
+        suffix=_SUFFIXES.get(mime_type or "", ""),
+        kind="fx",
+    )
+
+
+def tag_song_bytes(
+    data: bytes,
+    *,
+    title: str,
+    artist: str,
+    year: str,
+    genre: str,
+    filename: str,
+    mime_type: str | None,
+) -> bytes:
+    """``data`` with a built song's tags written in; ``data`` itself,
+    unchanged, when it cannot be tagged. The temporary file takes the
+    reserved filename's extension (the MIME type's when it has none)."""
+    suffix = Path(filename).suffix.lower() or _SUFFIXES.get(mime_type or "", "")
+    return _tag_bytes(
+        data,
+        {"title": title, "artist": artist, "year": year, "genre": genre},
+        suffix=suffix,
+        kind="song",
+    )

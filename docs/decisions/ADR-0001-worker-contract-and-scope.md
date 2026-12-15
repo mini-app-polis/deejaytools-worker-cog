@@ -22,13 +22,17 @@ folder sweep, the two that make Drive calls and write nothing else.
   `move_user_shares`, `build_fx_song`, `retag_fx_song` and
   `place_event_fx` Drive jobs, the folder sweep, and the song lengths,
   audio checks and waveform backfill (api-deejaytools ADR-0020, group 4),
-  and nothing else.
+  and song builds (group 5), and nothing else.
   (The others joined after `trash`: their claim carries a `context` with
   what the API's runner would pass to Drive, and a `copy`,
   `share_event_folder`, `move_user_shares` or FX job is completed with its
   result. A `build_fx_song` fetches the bytes its upload staged through the
   API. The song steps have no job row: each claims one song at a time,
-  leased to the claim, and completes with what the worker measured.)
+  leased to the claim, and completes with what the worker measured. A song
+  build is claimed with the build's own claim and lease, renewed while the
+  worker works; the worker tags and uploads the staged bytes, records the
+  file id as soon as the upload returns, and never uploads for a claim
+  that names a file already.)
   Each further job type joins in its own change, together with the API's
   `WORKER_KINDS` and its contract.
 - **The contract is api-deejaytools'.** `tests/contract/fixtures/
@@ -40,8 +44,9 @@ folder sweep, the two that make Drive calls and write nothing else.
   loop (every due job of the worker's kinds, not only the one named); a
   `deejaytools.folder-sweep` message runs the sweep; a
   `deejaytools.song-length`, `deejaytools.audio-check` or
-  `deejaytools.waveform` message runs that step's claim loop (every due
-  song, not only the one named). An unknown type,
+  `deejaytools.waveform` message runs that step's claim loop, and a
+  `deejaytools.song-build` message the build's (every due song, not only
+  the one named). An unknown type,
   version or job kind is unprocessable and dead-letters.
 - **Mirror the API's runners.** The Drive work is the API's own (its
   `services/drive.py`, the share runners in

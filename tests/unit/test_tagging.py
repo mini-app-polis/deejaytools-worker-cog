@@ -1,4 +1,4 @@
-"""An FX song's tags, written with common-python-utils' AudioTagger into
+"""A song's and an FX song's tags, written with common-python-utils' AudioTagger into
 real (silent) audio bytes."""
 
 from __future__ import annotations
@@ -92,3 +92,43 @@ def test_the_comment_holds_the_non_blank_title_artist_and_album_in_order() -> No
         == "title=T,album=A"
     )
     assert tagging.provenance({}) == ""
+
+
+@pytest.mark.parametrize(
+    ("data", "filename", "suffix"),
+    [(mp3_bytes(), "Ann & Bob.mp3", ".mp3"), (wav_bytes(), "Ann & Bob.WAV", ".wav")],
+    ids=["mp3", "wav"],
+)
+def test_a_songs_tags_are_written_with_its_year(
+    data: bytes, filename: str, suffix: str, tmp_path: Path
+) -> None:
+    tagged = tagging.tag_song_bytes(
+        data,
+        title="Ann & Bob",
+        artist="Novice | Routine",
+        year="2026",
+        genre="_Routine_",
+        filename=filename,
+        mime_type="application/octet-stream",
+    )
+    tags = _tags(tagged, suffix, tmp_path)
+    assert (tags["tracktitle"], tags["artist"], tags["genre"]) == (
+        "Ann & Bob",
+        "Novice | Routine",
+        "_Routine_",
+    )
+    assert str(tags["year"]).startswith("2026")
+
+
+def test_a_song_that_is_not_audio_comes_back_unchanged() -> None:
+    data = b"not audio"
+    out = tagging.tag_song_bytes(
+        data,
+        title="t",
+        artist="a",
+        year="2026",
+        genre="_Routine_",
+        filename="song",
+        mime_type="audio/mpeg",
+    )
+    assert out is data

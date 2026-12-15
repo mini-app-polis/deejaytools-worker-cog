@@ -28,6 +28,7 @@ from pydantic import BaseModel
 from deejaytools_worker_cog import config, jobs, worker
 from deejaytools_worker_cog.api_client import (
     AUDIO_CHECKS,
+    SONG_BUILDS,
     SONG_LENGTHS,
     WAVEFORMS,
     AudioCheckClaim,
@@ -45,6 +46,7 @@ from deejaytools_worker_cog.api_client import (
     NotHandedToWorker,
     ShareContext,
     ShareFolderResult,
+    SongBuildClaim,
     SongClaim,
     WaveformClaim,
     WorkerApi,
@@ -160,6 +162,22 @@ def _calls(body: dict[str, Any]) -> dict[str, Callable[[WorkerApi], Any]]:
         "/v1/worker/waveforms/{claim_id}/fail": lambda api: api.fail_song_step(
             WAVEFORMS, CLAIM_ID, body.get("error", "e")
         ),
+        "/v1/worker/song-builds/claim": lambda api: api.claim_song_build(),
+        "/v1/worker/song-builds/{claim_id}/renew": lambda api: api.renew_song_build(
+            CLAIM_ID
+        ),
+        "/v1/worker/song-builds/{claim_id}/staged": lambda api: api.song_build_bytes(
+            CLAIM_ID
+        ),
+        "/v1/worker/song-builds/{claim_id}/drive-file": lambda api: (
+            api.record_song_build_file(CLAIM_ID, body.get("file_id", "f"))
+        ),
+        "/v1/worker/song-builds/{claim_id}/complete": lambda api: (
+            api.complete_song_build(CLAIM_ID, body.get("duration_ms"))
+        ),
+        "/v1/worker/song-builds/{claim_id}/fail": lambda api: api.fail_song_step(
+            SONG_BUILDS, CLAIM_ID, body.get("error", "e")
+        ),
     }
 
 
@@ -257,6 +275,12 @@ def test_the_claims_are_read_into_what_the_flows_use() -> None:
     assert claim.claim_id == "s" and claim.limit == 1 and claim.keeps("s", "s")
     _, staged = _play(by_name["fetch a build_fx_song job's staged bytes"])
     assert staged == STAGED
+    _, song_staged = _play(by_name["fetch a song build's staged bytes"])
+    assert song_staged == STAGED
+    _, lease = _play(by_name["renew a song build's lease"])
+    assert lease == 1
+    _, kept = _play(by_name["record a song build's Drive file"])
+    assert (kept.song_id, kept.drive_file_id, kept.recorded) == ("s", "s", False)
 
 
 @pytest.mark.parametrize(
@@ -265,6 +289,8 @@ def test_the_claims_are_read_into_what_the_flows_use() -> None:
         ("claim a song length", SongClaim),
         ("claim an audio check", AudioCheckClaim),
         ("claim a waveform", WaveformClaim),
+        ("claim a song build", SongBuildClaim),
+        ("claim a song build whose file is in Drive already", SongBuildClaim),
     ],
 )
 def test_each_song_claim_is_read_whole(name: str, model: type[BaseModel]) -> None:
@@ -275,7 +301,13 @@ def test_each_song_claim_is_read_whole(name: str, model: type[BaseModel]) -> Non
 
 
 @pytest.mark.parametrize(
-    "name", ["no song length is due", "no audio check is due", "no waveform is due"]
+    "name",
+    [
+        "no song length is due",
+        "no audio check is due",
+        "no waveform is due",
+        "no song build is due",
+    ],
 )
 def test_no_song_due_reads_as_none(name: str) -> None:
     interaction = next(i for i in CONTRACT["interactions"] if i["name"] == name)

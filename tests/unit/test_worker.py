@@ -55,6 +55,7 @@ def ran(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
         ("song-lengths", "run_song_lengths"),
         ("audio-checks", "run_audio_checks"),
         ("waveforms", "run_waveforms"),
+        ("song-builds", "run_song_builds"),
     ):
         monkeypatch.setattr(
             song_steps,
@@ -89,6 +90,7 @@ def test_a_folder_sweep_message_runs_the_sweep(ran: list[tuple[str, Any]]) -> No
         ("deejaytools.song-length", "song_length", "song-lengths"),
         ("deejaytools.audio-check", "audio_check", "audio-checks"),
         ("deejaytools.waveform", "waveform", "waveforms"),
+        ("deejaytools.song-build", "song_build", "song-builds"),
     ],
 )
 def test_each_song_steps_message_runs_its_claim_loop(

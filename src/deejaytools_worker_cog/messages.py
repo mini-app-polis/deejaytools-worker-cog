@@ -16,6 +16,7 @@ FOLDER_SWEEP = "deejaytools.folder-sweep"
 SONG_LENGTH = "deejaytools.song-length"
 AUDIO_CHECK = "deejaytools.audio-check"
 WAVEFORM = "deejaytools.waveform"
+SONG_BUILD = "deejaytools.song-build"
 
 
 class DriveJobPayload(BaseModel):
@@ -44,10 +45,12 @@ class FolderSweepMessage(QueueMessage[FolderSweepPayload]):
 
 
 class SongStepPayload(BaseModel):
-    """A song is due for one of the song steps: the step and the song."""
+    """A song is due for one of the song steps or its build: the step and
+    the song."""
 
     job_type: str = Field(
-        ..., description="The step: song_length, audio_check or waveform."
+        ...,
+        description="The step: song_length, audio_check, waveform or song_build.",
     )
     song_id: str = Field(..., description="The song that is due.")
 
@@ -70,7 +73,15 @@ class WaveformMessage(QueueMessage[SongStepPayload]):
     type: Literal["deejaytools.waveform"] = "deejaytools.waveform"
 
 
-SongStepMessage = SongLengthMessage | AudioCheckMessage | WaveformMessage
+class SongBuildMessage(QueueMessage[SongStepPayload]):
+    """``deejaytools.song-build``: a song is due for its build."""
+
+    type: Literal["deejaytools.song-build"] = "deejaytools.song-build"
+
+
+SongStepMessage = (
+    SongLengthMessage | AudioCheckMessage | WaveformMessage | SongBuildMessage
+)
 
 AnyMessage = DriveJobMessage | FolderSweepMessage | SongStepMessage
 
@@ -80,4 +91,5 @@ MESSAGE_KINDS = (
     SongLengthMessage,
     AudioCheckMessage,
     WaveformMessage,
+    SongBuildMessage,
 )

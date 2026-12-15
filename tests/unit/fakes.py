@@ -17,6 +17,8 @@ from deejaytools_worker_cog.api_client import (
     AudioCheckResult,
     CompletionResult,
     DriveJob,
+    RecordedSongFile,
+    SongBuildClaim,
     SongClaim,
     SweepClaim,
     WaveformClaim,
@@ -292,6 +294,10 @@ class FakeApi:
     song_claims: dict[str, list[Any]] = field(default_factory=dict)
     raise_on: dict[str, BaseException] = field(default_factory=dict)
     calls: list[tuple[Any, ...]] = field(default_factory=list)
+    #: A build's staged bytes, by claim id.
+    build_bytes: dict[str, bytes] = field(default_factory=dict)
+    #: The file the API keeps for a build, when it has one already.
+    kept_file: str | None = None
 
     def _maybe_raise(self, name: str) -> None:
         if name in self.raise_on:
@@ -369,6 +375,31 @@ class FakeApi:
         self.calls.append(("fail_song", step, claim_id, error))
         self._maybe_raise("fail_song")
 
+    def claim_song_build(self) -> SongBuildClaim | None:
+        return self._claim_song("song-builds")  # type: ignore[no-any-return]
+
+    def renew_song_build(self, claim_id: str) -> int:
+        self.calls.append(("renew", claim_id))
+        self._maybe_raise("renew")
+        return 1
+
+    def song_build_bytes(self, claim_id: str) -> bytes:
+        self.calls.append(("build_bytes", claim_id))
+        self._maybe_raise("build_bytes")
+        return self.build_bytes[claim_id]
+
+    def record_song_build_file(self, claim_id: str, file_id: str) -> RecordedSongFile:
+        self.calls.append(("record_file", claim_id, file_id))
+        self._maybe_raise("record_file")
+        kept = self.kept_file or file_id
+        return RecordedSongFile(
+            song_id="s1", drive_file_id=kept, recorded=self.kept_file is None
+        )
+
+    def complete_song_build(self, claim_id: str, duration_ms: int | None) -> None:
+        self.calls.append(("complete_song", claim_id, duration_ms))
+        self._maybe_raise("complete_song")
+
     def close(self) -> None:
         self.calls.append(("close",))
 
@@ -413,3 +444,27 @@ def waveform_claim(**fields: Any) -> WaveformClaim:
     return WaveformClaim(
         **{**song_claim().model_dump(), "suffix": ".mp3", "peaks": 2, **fields}
     )
+
+
+def song_build_claim(**fields: Any) -> SongBuildClaim:
+    """A song build's claim of song ``s1``, to upload into folder ``d1``
+    unless ``drive_file_id`` is given."""
+    values: dict[str, Any] = {
+        "claim_id": "b1",
+        "lease_expires_at": 1,
+        "song_id": "s1",
+        "attempts": 0,
+        "filename": "Ann & Bob - Novice.mp3",
+        "mime_type": "audio/mpeg",
+        "folder_id": "d1",
+        "drive_file_id": None,
+        "app_properties": {"deejaytools_song_id": "s1"},
+        "tags": {
+            "title": "Ann & Bob",
+            "artist": "Novice | Routine",
+            "year": "2026",
+            "genre": "_Routine_",
+        },
+        "share_with": ["ann@example.com", "bob@example.com"],
+    }
+    return SongBuildClaim.model_validate({**values, **fields})
