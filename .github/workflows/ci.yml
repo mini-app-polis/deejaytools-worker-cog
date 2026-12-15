@@ -7,9 +7,10 @@ name: CI
 # (ecosystem-standards ADR-0020). Every stage is a job of this one run, so
 # the run's graph shows every stage of a commit with its result.
 #
-# The function is production's and there is no development one, so no
-# function-name-development is given: on dev a commit is tested and built,
-# and deploy and verify skip development and say so.
+# Two functions, both declared in mini-app-polis/infra: production's,
+# deployed from main, and development's (deejaytools-worker-dev, behind
+# deejaytools-worker-dev-jobs.fifo, calling back to api-dev), deployed from
+# dev, so dev's uploads are built and api-dev's live suites run end to end.
 on:
   push:
     branches: [main, dev]
@@ -46,14 +47,18 @@ jobs:
       contract-suite: repository
       contract-commands: uv sync --locked && uv run pytest tests/contract --no-cov -p no:cacheprovider -rA
       contract-key-env: ""
-      # These match the function declared in mini-app-polis/infra
-      # (module "deejaytools_worker"); the deploy refuses an artifact built
-      # for anything else. x86_64, as infra declares it.
+      # These match the functions declared in mini-app-polis/infra
+      # (modules "deejaytools_worker" and "deejaytools_worker_dev"); the
+      # deploy refuses an artifact built for anything else. x86_64, as infra
+      # declares them. The _DEVELOPMENT variables are the development
+      # function's, which infra syncs to this repository.
       lambda-handler: deejaytools_worker_cog.worker.lambda_handler
       lambda-architecture: x86_64
       aws-role-arn: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
       aws-region: ${{ vars.AWS_REGION }}
       lambda-function-name: ${{ vars.AWS_FUNCTION_NAME }}
+      aws-role-arn-development: ${{ vars.AWS_DEPLOY_ROLE_ARN_DEVELOPMENT }}
+      lambda-function-name-development: ${{ vars.AWS_FUNCTION_NAME_DEVELOPMENT }}
     # The promote App's credentials for the release, the evaluation key and
     # the errors channel's webhook, which the pipeline passes to its stages.
     secrets: inherit
