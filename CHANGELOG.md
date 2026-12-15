@@ -1,3 +1,10 @@
+# [1.4.0](https://github.com/mini-app-polis/deejaytools-worker-cog/compare/v1.3.0...v1.4.0) (2026-12-15)
+
+
+### Features
+
+* run song builds (tag, upload, record, share, complete) through api-deejaytools' song-build worker routes ([73a43c6](https://github.com/mini-app-polis/deejaytools-worker-cog/commit/73a43c691de85542615d9994fa8c6d70becab3b7))
+
 # [1.3.0](https://github.com/mini-app-polis/deejaytools-worker-cog/compare/v1.2.1...v1.3.0) (2026-12-14)
 
 
