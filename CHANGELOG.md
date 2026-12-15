@@ -1,3 +1,10 @@
+# [1.5.0](https://github.com/mini-app-polis/deejaytools-worker-cog/compare/v1.4.0...v1.5.0) (2026-12-15)
+
+
+### Features
+
+* **ci:** deploy dev to the development function ([f0cadae](https://github.com/mini-app-polis/deejaytools-worker-cog/commit/f0cadae6b16247292e6de1914293f900730d3350))
+
 # [1.4.0](https://github.com/mini-app-polis/deejaytools-worker-cog/compare/v1.3.0...v1.4.0) (2026-12-15)
 
 
