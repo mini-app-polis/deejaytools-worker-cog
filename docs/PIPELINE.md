@@ -3,7 +3,7 @@
 ## Where this cog fits
 
 ```
-api-deejaytools ── adds a Drive job of a worker kind / sweep or a song step is due, switch on
+api-deejaytools ── adds a Drive job of a worker kind / sweep, a song step or a song build is due, switch on
       │  SQS message (deejaytools-worker-jobs.fifo, one message group)
       ▼
 deejaytools-worker-cog (Lambda, reserved concurrency 1)
@@ -153,10 +153,46 @@ job is the API's row, and a send that failed leaves it for the next claim.
    it again a day later.
 4. Back to 1, until no song is due or less than a minute is left.
 
+**`deejaytools.song-build`** (`payload` `{job_type: "song_build",
+song_id}`): the build's claim loop, under `/v1/worker/song-builds`. The
+song named only woke the worker.
+
+1. `POST /v1/worker/song-builds/claim` → `{claim}` or `{claim: null}` (the
+   run ends). The claim holds the build's own claim and lease
+   (`lease_expires_at`) and names the reserved `filename` and `mime_type`,
+   the `folder_id` to upload into, the `tags` (`title`, `artist`, `year`,
+   `genre`), the `app_properties` to store as given, the addresses to
+   share with (`share_with`) and `drive_file_id`, the file already
+   recorded for the song (null: none).
+2. With `drive_file_id` null:
+   - `POST /v1/worker/song-builds/{claim_id}/renew`, then
+     `GET /v1/worker/song-builds/{claim_id}/staged` (octet-stream).
+   - Read the length from the bytes' headers (mutagen), as the API's build
+     does, then tag them with common-python-utils' `AudioTagger` in a
+     temporary file named with the filename's extension: the claim's tags
+     and a comment recording the tags the file arrived with. A file that
+     cannot be tagged is uploaded as it is, as the API's tagger leaves it.
+   - Renew again, upload the tagged bytes into `folder_id` as `filename`
+     with `app_properties`, and `POST /v1/worker/song-builds/{claim_id}/
+     drive-file` with `{file_id}` as soon as the upload returns. The API
+     answers with the file it keeps (the one posted, or one recorded
+     meanwhile, the other queued for trashing).
+   With `drive_file_id` set, nothing is fetched or uploaded: a crash after
+   the upload is retried with the file the API recorded or found by its
+   appProperty, and the length is left to the song-length step.
+3. Give each address in `share_with` reader access to the file (best
+   effort, as a `share_song` job: a refused address is logged).
+4. `POST /v1/worker/song-builds/{claim_id}/complete` with `{duration_ms}`
+   (null when not read). The API records the song as its build does.
+   Any error fails the build: `POST /v1/worker/song-builds/{claim_id}/fail`
+   with `{error}`, and the API retries it with the build's backoff,
+   keeping any recorded file.
+5. Back to 1, until no build is due or less than a minute is left.
+
 **Any route** answering `409 NOT_HANDED_TO_WORKER` means the switch is
 off: the run logs it and ends without failing. `409 LEASE_LOST` means the
-claim ran out and someone else holds the job, sweep or song (also when a
-build fetches its staged bytes): it is skipped.
+claim ran out and someone else holds the job, sweep, song or build (also
+when a build fetches its staged bytes or renews its lease): it is skipped.
 Any other error answer fails the message, which comes back and, after
 three receives, dead-letters.
 

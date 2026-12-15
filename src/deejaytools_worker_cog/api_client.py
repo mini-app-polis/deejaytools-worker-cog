@@ -17,7 +17,11 @@ to the worker:
 Song lengths, audio checks and waveforms have no job row: each is claimed
 one song at a time (``/v1/worker/{song-lengths,audio-checks,waveforms}``),
 the song leased to the claim, and completed with what the worker measured
-or failed with its error, under the claim's id.
+or failed with its error, under the claim's id. A song build is claimed
+with the build's own claim and lease (``/v1/worker/song-builds``): the
+worker renews the lease while it works, fetches the staged bytes, records
+the uploaded file's id as soon as the upload returns, and completes or
+fails the build under the same routes' shape as a song step.
 
 Anything else that is not a 2xx is :class:`WorkerApiError`; a
 ``build_fx_song`` job's staged bytes answer ``404 NOT_FOUND`` when nothing is
@@ -437,10 +441,67 @@ class _SongClaimAnswer(BaseModel):
     )
 
 
-#: The route segment of each song step.
+class SongTags(BaseModel):
+    """The tags a song build writes into the file."""
+
+    title: str = Field(..., description="The title tag.")
+    artist: str = Field(..., description="The artist tag.")
+    year: str = Field(..., description="The year tag: the song's season.")
+    genre: str = Field(..., description="The genre tag.")
+
+
+class SongBuildClaim(BaseModel):
+    """A song build leased to the worker with the build's own claim: what to
+    upload, where, with which tags and appProperties, who to share it with,
+    and the file already recorded for it (None: upload one)."""
+
+    claim_id: str = Field(..., description="The build's claim id.")
+    lease_expires_at: int = Field(
+        ..., description="When the claim's lease runs out (epoch milliseconds)."
+    )
+    song_id: str = Field(..., description="The song being built.")
+    attempts: int = Field(
+        ..., description="How many failed attempts the API has recorded for it."
+    )
+    filename: str = Field(..., description="The reserved name the file gets in Drive.")
+    mime_type: str = Field(..., description="The file's MIME type.")
+    folder_id: str = Field(..., description="The Drive folder to upload into.")
+    drive_file_id: str | None = Field(
+        default=None,
+        description="The file already uploaded for the song; None: upload one.",
+    )
+    app_properties: dict[str, str] = Field(
+        ..., description="The appProperties to store on the file, as given."
+    )
+    tags: SongTags = Field(..., description="The tags to write into the file.")
+    share_with: list[str] = Field(
+        ..., description="The addresses to give reader access to the file."
+    )
+
+
+class RecordedSongFile(BaseModel):
+    """The build's file as the API keeps it: the one posted, or, when the
+    build had one already (``recorded`` false), that one."""
+
+    song_id: str = Field(..., description="The song being built.")
+    drive_file_id: str = Field(..., description="The file the build keeps.")
+    recorded: bool = Field(
+        ..., description="Whether the file posted is the one recorded."
+    )
+
+
+class _SongBuildClaimAnswer(BaseModel):
+    claim: SongBuildClaim | None = Field(
+        ..., description="The build's claim, or None when no build is due."
+    )
+
+
+#: The route segment of each song step, and of song builds, whose fail
+#: route has the song steps' shape.
 SONG_LENGTHS = "song-lengths"
 AUDIO_CHECKS = "audio-checks"
 WAVEFORMS = "waveforms"
+SONG_BUILDS = "song-builds"
 
 
 def _error_of(response: httpx.Response) -> WorkerApiError:
@@ -624,6 +685,38 @@ class WorkerApi:
 
     def fail_song_step(self, step: str, claim_id: str, error: str) -> None:
         """Record that ``step`` could not be done for the claimed song: the
-        API stamps it as tried, for another try a day later."""
+        API stamps a song step as tried, for another try a day later, and
+        retries a song build with its backoff."""
         text = (error.strip() or "error")[:ERROR_TEXT_LIMIT]
         self._post(f"/v1/worker/{step}/{claim_id}/fail", {"error": text})
+
+    def claim_song_build(self) -> SongBuildClaim | None:
+        """The song build due first, leased to the worker with the build's
+        own claim, or None."""
+        data = self._post(f"/v1/worker/{SONG_BUILDS}/claim")
+        return _SongBuildClaimAnswer.model_validate(data).claim
+
+    def renew_song_build(self, claim_id: str) -> int:
+        """Renew the build's lease; when it now runs out (epoch
+        milliseconds)."""
+        data = self._post(f"/v1/worker/{SONG_BUILDS}/{claim_id}/renew")
+        return int(data["lease_expires_at"])
+
+    def song_build_bytes(self, claim_id: str) -> bytes:
+        """The upload's bytes, as staged, for the build this worker holds."""
+        return self._send("GET", f"/v1/worker/{SONG_BUILDS}/{claim_id}/staged").content
+
+    def record_song_build_file(self, claim_id: str, file_id: str) -> RecordedSongFile:
+        """Record the file the build uploaded; the file the API keeps."""
+        data = self._post(
+            f"/v1/worker/{SONG_BUILDS}/{claim_id}/drive-file", {"file_id": file_id}
+        )
+        return RecordedSongFile.model_validate(data)
+
+    def complete_song_build(self, claim_id: str, duration_ms: int | None) -> None:
+        """Record that the build finished, with the length read from the
+        bytes (None when not read)."""
+        self._post(
+            f"/v1/worker/{SONG_BUILDS}/{claim_id}/complete",
+            {"duration_ms": duration_ms},
+        )

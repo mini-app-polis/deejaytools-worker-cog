@@ -20,7 +20,7 @@ Each function mirrors the API's own (``services/drive.py``): ``soft_delete``,
 ``ensure_event_folder``, ``share_with_reader``, ``share_song_file``,
 ``remove_reader``, ``list_event_folders``, ``empty_folder_tree``,
 ``trash_folders``, ``download_file``, ``upload_fx_original``,
-``upload_fx_tagged`` and ``copy_fx_to_event_folder``; ``is_refused_recipient`` and ``is_unauthorized_child``
+``upload_fx_tagged``, ``upload_song_file`` and ``copy_fx_to_event_folder``; ``is_refused_recipient`` and ``is_unauthorized_child``
 mirror its share runners' (``services/drive_jobs/share_jobs.py``). Keep
 them in step with it: the worker runs the same job the API ran before its
 switch was flipped.
@@ -324,6 +324,32 @@ def upload_fx_tagged(
         mime_type=mime_type,
         test_file=test_file,
     )
+
+
+def upload_song_file(
+    drive: Any,
+    folder_id: str,
+    data: bytes,
+    *,
+    filename: str,
+    mime_type: str,
+    app_properties: dict[str, str],
+) -> str:
+    """A built song's file: ``data`` uploaded into ``folder_id`` as
+    ``filename``, carrying ``app_properties`` as the build's claim gives
+    them; its id. Never looks for an earlier upload: the claim does
+    (its ``drive_file_id``)."""
+    file_id = drive.upload_bytes(
+        parent_id=folder_id,
+        filename=filename,
+        content=data,
+        mime_type=mime_type,
+        app_properties=dict(app_properties),
+        resumable=True,
+    )
+    if not file_id:
+        raise RuntimeError("Drive upload did not return a file id")
+    return str(file_id)
 
 
 def move_event_copy(

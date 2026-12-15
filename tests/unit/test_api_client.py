@@ -33,6 +33,7 @@ from deejaytools_worker_cog.api_client import (
     NotHandedToWorker,
     ShareContext,
     ShareFolderResult,
+    SongBuildClaim,
     SweepClaim,
     WorkerApi,
     WorkerApiError,
@@ -465,3 +466,88 @@ def test_a_song_completion_whose_lease_was_lost_raises_lease_lost() -> None:
     api, _ = _api([_err(409, "LEASE_LOST")], seen)
     with pytest.raises(LeaseLost):
         api.complete_waveform("c1", [0.5], [0.3])
+
+
+BUILD = {
+    "claim_id": "b1",
+    "lease_expires_at": 9,
+    "song_id": "s1",
+    "attempts": 1,
+    "filename": "a.mp3",
+    "mime_type": "audio/mpeg",
+    "folder_id": "d1",
+    "drive_file_id": None,
+    "app_properties": {"deejaytools_song_id": "s1"},
+    "tags": {"title": "t", "artist": "a", "year": "2026", "genre": "_Routine_"},
+    "share_with": ["ann@example.com"],
+}
+
+
+def test_a_song_build_claim_is_read_whole() -> None:
+    seen: list[httpx.Request] = []
+    api, _ = _api([_ok({"claim": BUILD}), _ok({"claim": None})], seen)
+    claim = api.claim_song_build()
+    assert isinstance(claim, SongBuildClaim)
+    assert claim.model_dump() == BUILD
+    assert api.claim_song_build() is None
+    assert seen[0].url.path == "/v1/worker/song-builds/claim"
+
+
+def test_a_song_builds_routes_send_what_the_api_reads() -> None:
+    seen: list[httpx.Request] = []
+    api, _ = _api(
+        [
+            _ok({"claim_id": "b1", "song_id": "s1", "lease_expires_at": 42}),
+            _ok(
+                {
+                    "claim_id": "b1",
+                    "song_id": "s1",
+                    "drive_file_id": "k",
+                    "recorded": False,
+                }
+            ),
+            _ok({"claim_id": "b1", "song_id": "s1", "built": True}),
+            _ok({"claim_id": "b1", "song_id": "s1", "built": True}),
+        ],
+        seen,
+    )
+    assert api.renew_song_build("b1") == 42
+    kept = api.record_song_build_file("b1", "u1")
+    assert (kept.drive_file_id, kept.recorded) == ("k", False)
+    api.complete_song_build("b1", 1234)
+    api.complete_song_build("b1", None)
+    assert [(r.method, r.url.path) for r in seen] == [
+        ("POST", "/v1/worker/song-builds/b1/renew"),
+        ("POST", "/v1/worker/song-builds/b1/drive-file"),
+        ("POST", "/v1/worker/song-builds/b1/complete"),
+        ("POST", "/v1/worker/song-builds/b1/complete"),
+    ]
+    assert seen[0].content == b""
+    assert [json.loads(r.content) for r in seen[1:]] == [
+        {"file_id": "u1"},
+        {"duration_ms": 1234},
+        {"duration_ms": None},
+    ]
+
+
+def test_a_song_builds_staged_bytes_are_fetched_raw() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == (
+            "GET",
+            "/v1/worker/song-builds/b1/staged",
+        )
+        return httpx.Response(
+            200,
+            content=b"ID3 bytes",
+            headers={"content-type": "application/octet-stream"},
+        )
+
+    api = WorkerApi("https://api.example", "k", transport=httpx.MockTransport(handler))
+    assert api.song_build_bytes("b1") == b"ID3 bytes"
+
+
+def test_a_song_builds_lost_lease_raises_lease_lost() -> None:
+    seen: list[httpx.Request] = []
+    api, _ = _api([_err(409, "LEASE_LOST")], seen)
+    with pytest.raises(LeaseLost):
+        api.record_song_build_file("b1", "u1")

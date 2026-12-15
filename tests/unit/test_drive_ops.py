@@ -406,3 +406,31 @@ def test_an_event_fx_copy_lands_in_its_category_and_a_rerun_reuses_it(
     }
     again = place()
     assert (again.file_id, again.reused) == (first.file_id, True)
+
+
+def test_a_song_file_is_uploaded_with_the_claims_app_properties() -> None:
+    fake = FakeDrive()
+    folder = fake.add("root", "Novice")
+    props = {"deejaytools_song_id": "s1", "deejaytools_test_file": "1"}
+
+    file_id = drive_ops.upload_song_file(
+        fake,
+        folder,
+        b"abc",
+        filename="a.mp3",
+        mime_type="audio/mpeg",
+        app_properties=props,
+    )
+
+    node = fake.nodes[file_id]
+    assert (node.name, node.content, node.app_properties) == ("a.mp3", b"abc", props)
+    assert fake.calls == [("upload_bytes", (folder, "a.mp3", "audio/mpeg", True))]
+
+
+def test_a_song_upload_without_a_file_id_raises() -> None:
+    fake = FakeDrive()
+    fake.upload_bytes = lambda **_: ""  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="file id"):
+        drive_ops.upload_song_file(
+            fake, "d1", b"", filename="a", mime_type="audio/mpeg", app_properties={}
+        )

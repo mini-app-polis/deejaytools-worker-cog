@@ -17,6 +17,7 @@ from tests.unit.fakes import (
     FakeDrive,
     audio_check_claim,
     mp3_bytes,
+    song_build_claim,
     song_claim,
     wav_bytes,
     waveform_claim,
@@ -232,6 +233,135 @@ def test_a_waveform_ffmpeg_cannot_decode_is_failed(
         "c1",
         "ffmpeg could not decode the file's waveform",
     ) in api.calls
+
+
+# --- song builds -------------------------------------------------------------
+
+
+def test_a_song_build_is_tagged_uploaded_recorded_shared_and_completed() -> None:
+    fake = FakeDrive()
+    folder = fake.add("root", "Novice", id="d1")
+    api = FakeApi(
+        song_claims={"song-builds": [song_build_claim(), None]},
+        build_bytes={"b1": mp3_bytes()},
+    )
+    report = _report()
+
+    song_steps.run_song_builds(api, _drive(fake), report)
+
+    uploaded = [i for i, n in fake.nodes.items() if folder in n.parents]
+    assert len(uploaded) == 1
+    node = fake.nodes[uploaded[0]]
+    assert node.name == "Ann & Bob - Novice.mp3"
+    assert node.app_properties == {"deejaytools_song_id": "s1"}
+    assert node.content != mp3_bytes()
+    assert node.permissions == [
+        ("ann@example.com", "reader"),
+        ("bob@example.com", "reader"),
+    ]
+    duration = audio.read_duration_ms(mp3_bytes())
+    assert duration is not None
+    assert api.calls == [
+        ("claim_song", "song-builds"),
+        ("renew", "b1"),
+        ("build_bytes", "b1"),
+        ("renew", "b1"),
+        ("record_file", "b1", uploaded[0]),
+        ("complete_song", "b1", duration),
+        ("claim_song", "song-builds"),
+    ]
+    assert report.severity == "SUCCESS"
+
+
+def test_a_build_with_its_file_recorded_is_never_uploaded_again() -> None:
+    fake = FakeDrive()
+    fake.add("root", "song.mp3", folder=False, id="f9")
+    api = FakeApi(
+        song_claims={"song-builds": [song_build_claim(drive_file_id="f9"), None]}
+    )
+
+    song_steps.run_song_builds(api, _drive(fake), _report())
+
+    assert "upload_bytes" not in [c[0] for c in fake.calls]
+    assert api.calls[1:3] == [
+        ("complete_song", "b1", None),
+        ("claim_song", "song-builds"),
+    ]
+    assert fake.nodes["f9"].permissions == [
+        ("ann@example.com", "reader"),
+        ("bob@example.com", "reader"),
+    ]
+
+
+def test_a_build_shares_the_file_the_api_kept() -> None:
+    fake = FakeDrive()
+    fake.add("root", "Novice", id="d1")
+    fake.add("root", "kept.mp3", folder=False, id="kept")
+    api = FakeApi(
+        song_claims={"song-builds": [song_build_claim(share_with=["ann@example.com"])]},
+        build_bytes={"b1": mp3_bytes()},
+        kept_file="kept",
+    )
+
+    song_steps.run_song_builds(api, _drive(fake), _report())
+
+    assert fake.nodes["kept"].permissions == [("ann@example.com", "reader")]
+
+
+def test_a_refused_share_still_completes_the_build() -> None:
+    fake = FakeDrive()
+    fake.add("root", "song.mp3", folder=False, id="f9")
+    fake.refuse["ann@example.com"] = RuntimeError("invalidSharingRequest")
+    api = FakeApi(song_claims={"song-builds": [song_build_claim(drive_file_id="f9")]})
+    report = _report()
+
+    song_steps.run_song_builds(api, _drive(fake), report)
+
+    assert ("complete_song", "b1", None) in api.calls
+    assert report.severity == "SUCCESS"
+
+
+def test_an_upload_drive_refuses_fails_the_build_with_its_message() -> None:
+    fake = FakeDrive()
+    fake.add("root", "Novice", id="d1")
+    fake.fail["upload_bytes"] = RuntimeError("drive 503")
+    api = FakeApi(
+        song_claims={"song-builds": [song_build_claim()]},
+        build_bytes={"b1": mp3_bytes()},
+    )
+    report = _report()
+
+    song_steps.run_song_builds(api, _drive(fake), report)
+
+    assert ("fail_song", "song-builds", "b1", "drive 503") in api.calls
+    assert not [c for c in api.calls if c[0] in ("record_file", "complete_song")]
+    assert report.severity != "SUCCESS"
+
+
+def test_a_build_whose_lease_was_lost_before_the_upload_is_skipped() -> None:
+    fake = FakeDrive()
+    api = FakeApi(
+        song_claims={"song-builds": [song_build_claim(), None]},
+        raise_on={"renew": _lost()},
+    )
+    report = _report()
+
+    song_steps.run_song_builds(api, _drive(fake), report)
+
+    assert [c[0] for c in api.calls] == ["claim_song", "renew", "claim_song"]
+    assert "upload_bytes" not in [c[0] for c in fake.calls]
+    assert report.severity == "SUCCESS"
+
+
+def test_song_builds_not_handed_to_the_worker_end_quietly() -> None:
+    off = NotHandedToWorker(409, "NOT_HANDED_TO_WORKER", "off")
+    api = FakeApi(song_claims={"song-builds": [off]})
+    report = _report()
+
+    song_steps.run_song_builds(api, _drive(FakeDrive()), report)
+
+    assert api.calls == [("claim_song", "song-builds")]
+    assert report.severity == "SUCCESS"
 
 
 # --- the claim loop ------------------------------------------------------------
