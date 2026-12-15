@@ -30,7 +30,6 @@ from deejaytools_worker_cog.api_client import (
     LeaseLost,
     MovedShare,
     MoveSharesResult,
-    NotHandedToWorker,
     ShareContext,
     ShareFolderResult,
     SongBuildClaim,
@@ -349,16 +348,9 @@ def test_sweep_claim_held_elsewhere_is_none() -> None:
     assert api.claim_folder_sweep() is None
 
 
-@pytest.mark.parametrize(
-    ("answer", "kind"),
-    [
-        (_err(409, "NOT_HANDED_TO_WORKER"), NotHandedToWorker),
-        (_err(409, "LEASE_LOST"), LeaseLost),
-    ],
-)
-def test_the_worker_conflicts_have_their_own_errors(answer: Any, kind: type) -> None:
-    api, _ = _api([answer], [])
-    with pytest.raises(kind) as caught:
+def test_a_lost_lease_has_its_own_error() -> None:
+    api, _ = _api([_err(409, "LEASE_LOST")], [])
+    with pytest.raises(LeaseLost) as caught:
         api.complete_drive_job("j1")
     assert isinstance(caught.value, WorkerApiError)
     assert caught.value.status == 409

@@ -16,9 +16,7 @@ A message only wakes the worker. A drive-job message runs the claim loop
 (every due job of the worker's kinds, not only the one named); a
 folder-sweep message runs the sweep; a song step's or song build's message
 runs that claim loop (every due song, not only the one named). Each claims
-and reports through api-deejaytools' ``/v1/worker`` routes. A job type the
-API has not handed over (its switch is off, ``409 NOT_HANDED_TO_WORKER``)
-ends the run quietly.
+and reports through api-deejaytools' ``/v1/worker`` routes.
 
 **Nothing is deleted until the work is done.** The event source mapping
 deletes every record the handler does not name in ``batchItemFailures``;

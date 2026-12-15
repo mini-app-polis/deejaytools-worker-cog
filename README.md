@@ -8,17 +8,13 @@ work, and reports the outcome. Claims, leases and retries stay in the API.
 
 ## What this cog does
 
-Four kinds of work, each handed over by its own switch in api-deejaytools
-(`WORKER_DRIVE_JOBS`, `WORKER_FOLDER_SWEEP`, `WORKER_SONG_LENGTHS`,
-`WORKER_AUDIO_CHECKS`, `WORKER_WAVEFORMS`, `WORKER_SONG_BUILDS`); with a
-switch off the API runs
-that work itself, as before:
+The work api-deejaytools hands it:
 
 - **Drive jobs of the kinds `copy`, `rename`, `move`, `trash`,
   `share_event_folder`, `unshare_event_folder`, `share_song`,
   `move_user_shares`, `build_fx_song`, `retag_fx_song` and
-  `place_event_fx`.** It claims every due job and does what the API's
-  runner would: copies a submission's song into its event's division folder
+  `place_event_fx`.** It claims every due job and does its Drive work:
+  copies a submission's song into its event's division folder
   (reusing a copy already tagged for the submission), renames or moves that
   copy, moves a file to `<root>/_deprecated` (outside production, to the
   Drive trash), gives an address reader access to an event's folder or a

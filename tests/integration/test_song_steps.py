@@ -137,19 +137,6 @@ def test_a_lost_lease_is_skipped_and_the_message_is_done(
     assert worker.lambda_handler(SONG_LENGTH, None) == NO_FAILURES
 
 
-def test_a_step_not_handed_to_the_worker_ends_the_run_quietly(
-    api: respx.MockRouter, drive: FakeDrive
-) -> None:
-    api.post("/v1/worker/waveforms/claim").mock(
-        return_value=httpx.Response(
-            409, json={"error": {"code": "NOT_HANDED_TO_WORKER", "message": "off"}}
-        )
-    )
-
-    assert worker.lambda_handler(WAVEFORM, None) == NO_FAILURES
-    assert drive.calls == []
-
-
 def test_an_audio_check_ffmpeg_cannot_run_is_completed_with_its_error(
     api: respx.MockRouter, drive: FakeDrive, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -189,15 +189,3 @@ def test_a_build_drive_refuses_is_failed_with_its_error(
 
     assert _sent(routes["fail"]) == {"error": "drive answered 503"}
     assert not routes["file"].called and not routes["complete"].called
-
-
-def test_song_builds_not_handed_to_the_worker_end_the_run_quietly(
-    api: respx.MockRouter, drive: FakeDrive
-) -> None:
-    claim = api.post(f"{ROUTES}/claim").mock(
-        return_value=_conflict("NOT_HANDED_TO_WORKER")
-    )
-
-    assert worker.lambda_handler(SONG_BUILD, None) == NO_FAILURES
-    assert claim.call_count == 1
-    assert drive.calls == []

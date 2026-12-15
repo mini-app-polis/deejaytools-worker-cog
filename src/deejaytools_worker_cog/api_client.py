@@ -6,13 +6,9 @@ retries stay in the API; this client claims, completes and fails, and says
 nothing about the database.
 
 Every answer is the API's envelope, ``{"data": …}`` on success and
-``{"error": {"code", "message"}}`` otherwise. Two error codes mean something
-to the worker:
-
-- ``409 NOT_HANDED_TO_WORKER``: the job type's switch is off in the API, so
-  the scheduler runs it there. Not a failure: :class:`NotHandedToWorker`.
-- ``409 LEASE_LOST``: the claim's lease ran out and the job or sweep was
-  claimed again; whoever holds it now reports it. :class:`LeaseLost`.
+``{"error": {"code", "message"}}`` otherwise. One error code means something
+to the worker: ``409 LEASE_LOST``, the claim's lease ran out and the job or
+sweep was claimed again; whoever holds it now reports it. :class:`LeaseLost`.
 
 Song lengths, audio checks and waveforms have no job row: each is claimed
 one song at a time (``/v1/worker/{song-lengths,audio-checks,waveforms}``),
@@ -40,7 +36,6 @@ from pydantic import BaseModel, Field
 
 from deejaytools_worker_cog import config
 
-NOT_HANDED = "NOT_HANDED_TO_WORKER"
 LEASE_LOST = "LEASE_LOST"
 
 #: The API's limit on a failure's ``error`` text.
@@ -69,10 +64,6 @@ class WorkerApiError(RuntimeError):
         self.status = status
         self.code = code
         self.message = message
-
-
-class NotHandedToWorker(WorkerApiError):
-    """The job type is not handed to the worker: its switch is off."""
 
 
 class LeaseLost(WorkerApiError):
@@ -513,8 +504,6 @@ def _error_of(response: httpx.Response) -> WorkerApiError:
     if isinstance(body, dict) and isinstance(body.get("error"), dict):
         code = str(body["error"].get("code") or code)
         message = str(body["error"].get("message") or message)
-    if response.status_code == 409 and code == NOT_HANDED:
-        return NotHandedToWorker(response.status_code, code, message)
     if response.status_code == 409 and code == LEASE_LOST:
         return LeaseLost(response.status_code, code, message)
     return WorkerApiError(response.status_code, code, message)

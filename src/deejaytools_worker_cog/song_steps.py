@@ -32,7 +32,7 @@ What is reported, as the API's scheduler step would record it:
   backoff, keeping any recorded file.
 
 ``LEASE_LOST`` at any call is skipped: the song's new claim
-reports it. ``NOT_HANDED_TO_WORKER`` at a claim ends the flow quietly.
+reports it.
 
 Duplicate handling (ADR-0002): a message only wakes the claim loop and the
 API leases each song to one claim, so a duplicate delivery finds nothing
@@ -59,7 +59,6 @@ from deejaytools_worker_cog.api_client import (
     AudioCheckClaim,
     AudioCheckResult,
     LeaseLost,
-    NotHandedToWorker,
     SongBuildClaim,
     SongClaim,
     WaveformClaim,
@@ -218,19 +217,13 @@ def _run_step(
 ) -> None:
     """Claim and run songs for ``step`` until none is due or the run's time
     is short. A song the step cannot be done for (:class:`SongStepFailed`, or
-    any other error) is failed through the API; a lost lease is skipped;
-    switched off in the API, the flow stops."""
+    any other error) is failed through the API; a lost lease is skipped."""
     while True:
         if not time_left_to_claim():
             report.notice("stopped_for_time")
             log.warning("song_step_stopped step=%s reason=deadline", step)
             return
-        try:
-            claim: SongClaim | SongBuildClaim | None = claim_next()
-        except NotHandedToWorker:
-            report.note("not_handed_to_worker")
-            log.info("song_step_skipped step=%s reason=not_handed_to_worker", step)
-            return
+        claim: SongClaim | SongBuildClaim | None = claim_next()
         if claim is None:
             return
         try:

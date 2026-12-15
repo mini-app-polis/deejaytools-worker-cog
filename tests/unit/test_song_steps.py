@@ -11,7 +11,7 @@ from mini_app_polis.deadline import RunDeadlineReached
 from mini_app_polis.pipeline_status import RunReport
 
 from deejaytools_worker_cog import audio, jobs, song_steps
-from deejaytools_worker_cog.api_client import LeaseLost, NotHandedToWorker
+from deejaytools_worker_cog.api_client import LeaseLost
 from tests.unit.fakes import (
     FakeApi,
     FakeDrive,
@@ -353,29 +353,7 @@ def test_a_build_whose_lease_was_lost_before_the_upload_is_skipped() -> None:
     assert report.severity == "SUCCESS"
 
 
-def test_song_builds_not_handed_to_the_worker_end_quietly() -> None:
-    off = NotHandedToWorker(409, "NOT_HANDED_TO_WORKER", "off")
-    api = FakeApi(song_claims={"song-builds": [off]})
-    report = _report()
-
-    song_steps.run_song_builds(api, _drive(FakeDrive()), report)
-
-    assert api.calls == [("claim_song", "song-builds")]
-    assert report.severity == "SUCCESS"
-
-
 # --- the claim loop ------------------------------------------------------------
-
-
-def test_a_step_not_handed_to_the_worker_ends_quietly() -> None:
-    off = NotHandedToWorker(409, "NOT_HANDED_TO_WORKER", "off")
-    api = FakeApi(song_claims={"waveforms": [off]})
-    report = _report()
-
-    song_steps.run_waveforms(api, _drive(FakeDrive()), report)
-
-    assert api.calls == [("claim_song", "waveforms")]
-    assert report.severity == "SUCCESS"
 
 
 def test_a_completion_whose_lease_was_lost_is_skipped() -> None:
