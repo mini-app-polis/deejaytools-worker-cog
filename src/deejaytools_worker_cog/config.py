@@ -28,7 +28,8 @@ ROOT_FOLDER_VAR = "GOOGLE_DRIVE_PARENT_FOLDER_ID"
 #: The FFmpeg binary the audio checks and waveforms run.
 FFMPEG_PATH_VAR = "FFMPEG_PATH"
 
-#: Where the Lambda's FFmpeg layer puts it (infra's ``layers.tf``).
+#: Where the Lambda's FFmpeg layer, which mini-app-polis/infra builds,
+#: puts it.
 DEFAULT_FFMPEG_PATH = "/opt/bin/ffmpeg"
 
 
