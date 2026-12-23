@@ -1,3 +1,9 @@
+## [1.5.10](https://github.com/mini-app-polis/deejaytools-worker-cog/compare/v1.5.9...v1.5.10) (2026-12-23)
+
+### Bug Fixes
+
+* **deps:** bump miniapppolis-common-utils to 9.33.0 ([8fcfd43](https://github.com/mini-app-polis/deejaytools-worker-cog/commit/8fcfd435579d087b4ab90c6ce2d9d91846e8dbac))
+
 ## [1.5.9](https://github.com/mini-app-polis/deejaytools-worker-cog/compare/v1.5.8...v1.5.9) (2026-12-23)
 
 ### Bug Fixes
