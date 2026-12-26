@@ -13,15 +13,16 @@ Nothing it sends changes a job, a song or a lease:
     worker;
   - every pinned report (complete, fail, renew, a staged file) is sent with
     the worker's development key for a job or claim that does not exist. The
-    API reads the key, then the body, then answers 409 LEASE_LOST: a moved
-    route or a body it no longer accepts answers something else.
+    API reads the key, then the body, then answers 409 LEASE_LOST: a missing
+    route or a body it refuses answers something else.
 
 What a claim answers on success is therefore not checked here. The pinned
 fixture holds both sides to it: api-deejaytools' integration tests against
 Postgres, and test_worker_contract.py.
 
-It calls only the hosts in ALLOWED_HOSTS and only with a development key
-(``dev_``); anything else stops the run before a request is sent.
+It calls only the hosts in harness.py's ALLOWED_HOSTS and only with a
+development key (``dev_``); anything else stops the run before a request is
+sent.
 
 Configuration, which the pipeline's contract stage and contract.yml set:
     CONTRACT_API_URL         the development API's base URL. Unset (the
@@ -34,31 +35,20 @@ Configuration, which the pipeline's contract stage and contract.yml set:
 from __future__ import annotations
 
 import os
-import time
 from collections.abc import Iterator
 from typing import Any
-from urllib.parse import urlsplit
 
-import httpx
 import pytest
 
 from deejaytools_worker_cog.api_client import LeaseLost, WorkerApi, WorkerApiError
+from tests.contract.harness import check_target, wait_until_ready
 from tests.contract.test_worker_contract import CONTRACT, _calls
 
 API_URL = os.environ.get("CONTRACT_API_URL", "").strip()
 API_KEY = os.environ.get("CONTRACT_SUITE_API_KEY", "").strip()
 
-#: The development API, and an API on this machine. No other host is called.
-LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1"})
-ALLOWED_HOSTS = LOCAL_HOSTS | {"api-dev.deejaytools.com"}
-
-#: What a development key starts with; a production key never does.
-DEV_KEY_PREFIX = "dev_"
-
 #: A key no machine holds. Authentication refuses it before the handler.
 UNKNOWN_KEY = "dev_contract-suite-not-a-real-key"
-
-READY_DEADLINE_SECONDS = 180.0
 
 #: One interaction per route, for the calls that need no particular body.
 ROUTES: dict[str, dict[str, Any]] = {
@@ -67,45 +57,6 @@ ROUTES: dict[str, dict[str, Any]] = {
 
 #: Every pinned call about a job or claim the worker holds.
 REPORTS = [i for i in CONTRACT["interactions"] if "{" in i["path"]]
-
-
-def check_target(url: str, key: str) -> str:
-    """The API's base URL, once the host and the key are both development's."""
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    if host not in ALLOWED_HOSTS:
-        raise RuntimeError(
-            f"Refusing to run against {host or url!r}: the live contract suite "
-            f"calls only {', '.join(sorted(ALLOWED_HOSTS))}."
-        )
-    if parts.scheme != "https" and host not in LOCAL_HOSTS:
-        raise RuntimeError(f"CONTRACT_API_URL must be https, got {parts.scheme!r}.")
-    if not key.startswith(DEV_KEY_PREFIX):
-        raise RuntimeError(
-            "CONTRACT_SUITE_API_KEY is not a development key "
-            f"({DEV_KEY_PREFIX}…); refusing to run."
-        )
-    return f"{parts.scheme}://{parts.netloc}"
-
-
-def wait_until_ready(base_url: str) -> None:
-    """Wait for the development API, which sleeps when idle: the first
-    requests after a wake can hang or answer 5xx."""
-    give_up_at = time.monotonic() + READY_DEADLINE_SECONDS
-    delay = 1.0
-    while True:
-        try:
-            response = httpx.get(f"{base_url}/health", timeout=30.0)
-        except httpx.TransportError as exc:
-            last = f"{type(exc).__name__}: {exc}"
-        else:
-            if response.status_code < 500:
-                return
-            last = f"HTTP {response.status_code}"
-        if time.monotonic() + delay > give_up_at:
-            raise RuntimeError(f"{base_url} was not ready (last: {last})")
-        time.sleep(delay)
-        delay = min(delay * 2, 15.0)
 
 
 @pytest.mark.parametrize(
