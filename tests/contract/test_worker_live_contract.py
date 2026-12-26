@@ -20,8 +20,9 @@ What a claim answers on success is therefore not checked here. The pinned
 fixture holds both sides to it: api-deejaytools' integration tests against
 Postgres, and test_worker_contract.py.
 
-It calls only the hosts in harness.py's ALLOWED_HOSTS and only with a development key
-(``dev_``); anything else stops the run before a request is sent.
+It calls only the hosts in harness.py's ALLOWED_HOSTS and only with a
+development key (``dev_``); anything else stops the run before a request is
+sent.
 
 Configuration, which the pipeline's contract stage and contract.yml set:
     CONTRACT_API_URL         the development API's base URL. Unset (the
