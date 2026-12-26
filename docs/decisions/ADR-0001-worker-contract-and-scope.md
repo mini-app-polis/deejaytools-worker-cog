@@ -40,6 +40,9 @@ folder sweep, the two that make Drive calls and write nothing else.
   `tests/fixtures/worker_contract.json`. This repository's contract tests
   play every pinned interaction against the real client; the API's tests
   hold the API to the same file. A change is made in both repositories.
+  A live suite also calls the routes on the deployed development API, only
+  in ways it refuses (an unknown key, a claim that does not exist), so it
+  never takes work from the development worker.
 - **Messages only wake.** A `deejaytools.drive-job` message runs the claim
   loop (every due job of the worker's kinds, not only the one named); a
   `deejaytools.folder-sweep` message runs the sweep; a

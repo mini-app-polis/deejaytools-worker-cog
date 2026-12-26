@@ -137,6 +137,16 @@ uv run mypy src
   interaction is played against the real client. A change to the contract is
   made in both repositories; with api-deejaytools checked out beside this
   one, a test says when the copies differ.
+  `test_worker_live_contract.py` calls the same routes on the development
+  API through the real client, on every push and after every dev deploy of
+  api-deejaytools (`.github/workflows/contract.yml`). It changes no job, song
+  or lease: each call is refused, for an unknown key or a claim that does not
+  exist. It refuses any other host and any key without the `dev_` prefix, and
+  is skipped when `CONTRACT_API_URL` is unset. By hand:
+
+  ```bash
+  doppler run -- sh -c 'CONTRACT_API_URL=https://api-dev.deejaytools.com CONTRACT_SUITE_API_KEY="$DEEJAYTOOLS_WORKER_COG_API_KEY" uv run pytest tests/contract --no-cov'
+  ```
 
 ## Running pre-commit
 
