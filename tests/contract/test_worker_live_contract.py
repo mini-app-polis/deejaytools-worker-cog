@@ -1,7 +1,7 @@
 """The worker's contract with api-deejaytools, against the development API.
 
 test_worker_contract.py plays the pinned contract offline; this plays it
-against the API that is deployed (TEST-016), through the same client the
+against the API that is deployed, through the same client the
 worker runs, so a route, a request body or a refusal the API changes fails
 here rather than in the Lambda.
 
@@ -21,7 +21,7 @@ fixture holds both sides to it: api-deejaytools' integration tests against
 Postgres, and test_worker_contract.py.
 
 It calls only the hosts in ALLOWED_HOSTS and only with a development key
-(``dev_``); anything else stops the run before a request is sent (CD-033).
+(``dev_``); anything else stops the run before a request is sent.
 
 Configuration, which the pipeline's contract stage and contract.yml set:
     CONTRACT_API_URL         the development API's base URL. Unset (the
