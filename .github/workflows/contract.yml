@@ -1,0 +1,59 @@
+name: Contract
+
+# The live contract suite (tests/contract/test_worker_live_contract.py): the
+# /v1/worker routes this worker calls on api-deejaytools, checked against the
+# development API through the worker's own client (TEST-016, ADR-0012).
+#
+# It changes no job, song or lease: every call is refused, for an unknown
+# key or for a claim that does not exist. It refuses any host but the
+# development API and any key but a development one (CD-033).
+#
+# Configuration:
+#   - repository secret CONTRACT_SUITE_API_KEY: this worker's development
+#     key, which mini-app-polis/infra syncs from Doppler.
+#
+# When it runs, whenever the other side of the contract changes:
+#   - `dev-api-deployed`: api-deejaytools' ci.yml sends this once its
+#     development deploy is verified, so the suite checks the API that is
+#     actually live rather than the one it replaced;
+#   - by hand.
+# A change on this side runs the same suite as the canonical pipeline's
+# contract stage (ci.yml).
+# A repository_dispatch always runs this file from main, so that run checks
+# out dev explicitly: it is dev's client that should meet dev's API.
+
+on:
+  repository_dispatch:
+    types: [dev-api-deployed]
+  workflow_dispatch:
+
+concurrency:
+  group: contract-deejaytools-worker-cog
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CONTRACT_API_URL: https://api-dev.deejaytools.com
+      CONTRACT_SUITE_API_KEY: ${{ secrets.CONTRACT_SUITE_API_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'repository_dispatch' && 'dev' || '' }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Set up Python
+        run: uv python install 3.14
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Run the contract suite
+        run: uv run pytest tests/contract --no-cov -p no:cacheprovider -rA

@@ -40,13 +40,16 @@ jobs:
       # tests/contract), and pyproject's coverage floor gates there.
       unit-pytest-args: "tests/unit --cov=src --cov-report=term-missing --cov-fail-under=0"
       integration-pytest-args: "tests/unit tests/integration tests/contract --cov=src --cov-report=term-missing"
-      # The consumer side of api-deejaytools' worker contract
-      # (tests/contract/fixtures/worker_contract.json). It calls nothing:
-      # every interaction is played against the client offline, so it
-      # takes no key.
+      # The consumer side of api-deejaytools' worker contract, played
+      # offline (test_worker_contract.py) and against the development API
+      # (test_worker_live_contract.py, TEST-016), which contract.yml runs
+      # again after each of that API's dev deploys. The key is this worker's
+      # development key, which infra syncs to this repository. In the
+      # integration stage, with no CONTRACT_API_URL, the live half skips.
       contract-suite: repository
       contract-commands: uv sync --locked && uv run pytest tests/contract --no-cov -p no:cacheprovider -rA
-      contract-key-env: ""
+      contract-key-env: CONTRACT_SUITE_API_KEY
+      contract-api-url: https://api-dev.deejaytools.com
       # These match the functions declared in mini-app-polis/infra
       # (modules "deejaytools_worker" and "deejaytools_worker_dev"); the
       # deploy refuses an artifact built for anything else. x86_64, as infra
