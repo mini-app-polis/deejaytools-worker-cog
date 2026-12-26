@@ -1,3 +1,9 @@
+## [1.5.14](https://github.com/mini-app-polis/deejaytools-worker-cog/compare/v1.5.13...v1.5.14) (2026-12-26)
+
+### Bug Fixes
+
+* **review:** address the review's findings on [#58](https://github.com/mini-app-polis/deejaytools-worker-cog/issues/58) ([5cc84b2](https://github.com/mini-app-polis/deejaytools-worker-cog/commit/5cc84b286588bbb32c4bba965b3a6476d63408f7))
+
 ## [1.5.13](https://github.com/mini-app-polis/deejaytools-worker-cog/compare/v1.5.12...v1.5.13) (2026-12-26)
 
 ### Bug Fixes
